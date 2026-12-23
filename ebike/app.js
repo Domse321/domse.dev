@@ -70,11 +70,29 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  /** The server answers very fast request bursts with 503, so those are repeated after a pause. */
+  const RETRY_AFTER = [900, 2500];
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
   async function getJson(url, options) {
-    const response = await fetch(url, options);
+    let response = await fetch(url, options);
+    for (const wait of RETRY_AFTER) {
+      if (response.status !== 503 && response.status !== 429) break;
+      await pause(wait);
+      response = await fetch(url, options);
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
   }
+
+  document.addEventListener('error', async (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.src.includes('/ebike/catalog/') || img.dataset.retried) return;
+    img.dataset.retried = 'yes';
+    const { src } = img;
+    await pause(RETRY_AFTER[1]);
+    if (img.isConnected && img.src === src) img.src = src;
+  }, true);
 
   /* ---------- state ---------- */
 

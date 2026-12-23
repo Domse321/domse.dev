@@ -20,7 +20,20 @@ function check(name, ok, detail = '') {
   console.log(`FAIL ${name}${detail ? `: ${detail}` : ''}`);
 }
 
+/** A deployed site limits requests per visitor (10 per second, bursts of 60). Waits until a burst has drained. */
+let level = 0;
+let since = Date.now();
+let limited = false;
+function drain() { const now = Date.now(); level = Math.max(0, level - (now - since) * 0.009); since = now; }
+async function pace() {
+  drain();
+  while (limited && level > 8) { await new Promise((r) => { setTimeout(r, 200); }); drain(); }
+}
+
 function watch(page, label) {
+  page.on('request', (r) => { if (!/openstreetmap|open-meteo|youtube|^data:/.test(r.url())) { drain(); level += 1; } });
+  const goto = page.goto.bind(page);
+  page.goto = async (...args) => { await pace(); return goto(...args); };
   page.on('console', (m) => { if (m.type() === 'error') check(`${label} console`, false, m.text()); });
   page.on('pageerror', (e) => check(`${label} page error`, false, e.message));
   page.on('response', (r) => { if (r.status() >= 400) check(`${label} response`, false, `${r.status()} ${r.url()}`); });
@@ -330,6 +343,20 @@ async function finder(browser, base) {
   await page.waitForFunction(() => document.querySelector('#viewPage h1')?.textContent === 'Tour nicht gefunden');
   await page.click('#viewPage .button-primary');
   check('unknown tour leads back to the list', await rows.first().waitFor({ timeout: 5000 }).then(() => true, () => false));
+
+  // An overloaded server: the first answer for track and cover photo is 503, the page has to recover.
+  const busy = await context.newPage();
+  const refused = new Set();
+  await busy.route(/catalog\/(tracks|img)\//, (r) => {
+    const url = r.request().url();
+    if (refused.has(url)) return r.continue();
+    refused.add(url);
+    return r.fulfill({ status: 503, body: '' });
+  });
+  await pace();
+  await busy.goto(`${base}/ebike/#/tour/${TOUR}`);
+  const recovered = await busy.waitForFunction(() => document.querySelector('#viewPage').dataset.track === 'ready' && document.querySelector('.cover img')?.naturalWidth > 200, null, { timeout: 12000 }).then(() => true, () => false);
+  check('track and photo are loaded after a refused request', recovered && refused.size > 1);
   await context.close();
 }
 
@@ -341,6 +368,7 @@ async function everyTour(browser, base) {
   await ready(page);
   const ids = (await (await page.request.get(`${base}/ebike/catalog/routes.json`)).json()).routes.map((r) => r.id);
   for (const id of ids) {
+    await pace();
     await page.evaluate((i) => { location.hash = `#/tour/${i}`; }, id);
     const ok = await page.waitForFunction((i) => location.hash.endsWith(i) && document.querySelector('#viewPage').dataset.track === 'ready', id, { timeout: 8000 }).then(() => true, () => false);
     const cover = await page.waitForFunction(() => { const i = document.querySelector('.cover img'); return i && i.complete && i.naturalWidth > 200; }, null, { timeout: 8000 }).then(() => true, () => false);
@@ -402,7 +430,8 @@ async function phone(browser, base) {
 }
 
 (async () => {
-  const local = process.argv[2] ? null : await serve();
+  limited = Boolean(process.argv[2]);
+  const local = limited ? null : await serve();
   const base = (process.argv[2] || local.base).replace(/\/$/, '');
   if (process.env.SHOTS) fs.mkdirSync(process.env.SHOTS, { recursive: true });
   const browser = await chromium.launch();
