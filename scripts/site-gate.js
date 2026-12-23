@@ -43,6 +43,19 @@ function watch(page, label) {
   });
 }
 
+/** One real forecast, reused where weather is not under test, so that a run does not exhaust the weather service. */
+let forecast = null;
+async function loadSample() {
+  const daily = 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunset';
+  for (let i = 0; i < 6 && !forecast; i += 1) {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=52.1&longitude=9.35&timezone=Europe%2FBerlin&past_days=2&forecast_days=5&daily=${daily}`).catch(() => null);
+    if (r?.ok) forecast = await r.json();
+    else await new Promise((done) => { setTimeout(done, 5000); });
+  }
+  if (!forecast) throw new Error('The weather service does not answer.');
+}
+const reuseForecast = (context) => context.route(/open-meteo\.com\/v1/, (r) => r.fulfill({ json: forecast, headers: { 'access-control-allow-origin': '*' } }));
+
 const layout = () => {
   const width = document.documentElement.clientWidth;
   const visible = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getBoundingClientRect().width > 1;
@@ -71,6 +84,7 @@ async function layouts(browser, base) {
     for (const scale of width <= 430 ? [1, 1.25, 2] : [1]) {
       const touch = width < 1024;
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, locale: 'de-DE', colorScheme: scale === 1.25 ? 'dark' : 'light' });
+      await reuseForecast(context);
       await context.addInitScript((id) => { localStorage.setItem('domse_ebike_compare_v1', JSON.stringify([id, 'steinhuder-meer'])); }, TOUR);
       for (const [name, url] of Object.entries(pages)) {
         const label = `${name} ${width}x${height} text ${scale * 100} %`;
@@ -78,7 +92,7 @@ async function layouts(browser, base) {
         watch(page, label);
         await page.goto(base + url);
         if (url.startsWith('/ebike/')) await ready(page);
-        if (name === 'tour') await tourReady(page);
+        if (name === 'tour') { await tourReady(page); await page.waitForSelector('.weather .days li'); }
         // Same effect as a larger default font size in the browser.
         if (scale !== 1) { await page.evaluate((s) => { document.documentElement.style.fontSize = `${s * 100}%`; }, scale); await page.waitForTimeout(250); }
         const result = await page.evaluate(layout);
@@ -95,6 +109,7 @@ async function layouts(browser, base) {
 
 async function landing(browser, base) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'de-DE' });
+  await reuseForecast(context);
   const page = await context.newPage();
   const youtube = [];
   await page.route(/youtube/, (route) => { youtube.push(route.request().url()); return route.fulfill({ contentType: 'text/html', body: '<p>Player</p>' }); });
@@ -380,6 +395,7 @@ async function everyTour(browser, base) {
 
 async function phone(browser, base) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'de-DE' });
+  await reuseForecast(context);
   const page = await context.newPage();
   watch(page, 'phone');
   await page.goto(`${base}/ebike/`);
@@ -434,6 +450,7 @@ async function phone(browser, base) {
   const local = limited ? null : await serve();
   const base = (process.argv[2] || local.base).replace(/\/$/, '');
   if (process.env.SHOTS) fs.mkdirSync(process.env.SHOTS, { recursive: true });
+  await loadSample();
   const browser = await chromium.launch();
   for (const step of [landing, finder, phone, everyTour, layouts]) {
     if (process.env.ONLY && !process.env.ONLY.split(',').includes(step.name)) continue;

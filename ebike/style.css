@@ -158,6 +158,7 @@ meter.is-tight::-moz-meter-bar { background: var(--route); }
 .battery-fields label, .log-form label, .compare-bar label { display: grid; gap: 4px; font-size: .9375rem; }
 .weather-body { container: weather / inline-size; }
 .weather-body > * + * { margin-top: 12px; }
+.weather .small a { display: inline-block; padding-block: 13px; margin-block: -13px; }
 .days { border-top: 1px solid var(--line); }
 .days li { display: grid; grid-template-columns: 3.4em minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 6px; border-bottom: 1px solid var(--line); font-size: .9375rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .days li span:nth-of-type(n+3) { color: var(--muted); }
