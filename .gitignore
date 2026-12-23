@@ -3,8 +3,5 @@ __pycache__/
 node_modules/
 automation/n8n/.imported-workflow-id
 
-# Private E-Bike runtime data: exact home coordinates and personal tracks.
-ebike/data/routes.json
-ebike/data/gpx/
-ebike/data/tracks/
-ebike/data/runtime/
+# Former runtime data, never part of the site.
+ebike/data/

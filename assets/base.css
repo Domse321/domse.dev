@@ -1,0 +1,101 @@
+/* Shared foundation of the landing page and the tour finder: fonts, colours, header, buttons, signs. */
+@font-face { font-family: Barlow; font-weight: 400; font-display: swap; src: url("/assets/fonts/barlow-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: Barlow; font-weight: 500; font-display: swap; src: url("/assets/fonts/barlow-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: Barlow; font-weight: 600; font-display: swap; src: url("/assets/fonts/barlow-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap; src: url("/assets/fonts/barlow-semi-condensed-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 700; font-display: swap; src: url("/assets/fonts/barlow-semi-condensed-latin-700-normal.woff2") format("woff2"); }
+
+:root {
+  color-scheme: light;
+  --ground: #f2f5f2;
+  --panel: #ffffff;
+  --ink: #14211b;
+  --muted: #51605a;
+  --line: #cdd6d0;
+  --field: #8a9a91;
+  --sign: #006b46;
+  --sign-deep: #00523a;
+  --on-sign: #ffffff;
+  --link: #006b46;
+  --tint: #e2ede6;
+  --route: #c8102e;
+  --water: #2f6f9f;
+  --water-soft: #a9c9dd;
+  --track: #4d8f72;
+  --warn: #8a4b00;
+  --display: "Barlow Semi Condensed", "Arial Narrow", Arial, sans-serif;
+  --text: Barlow, "Segoe UI", Arial, sans-serif;
+  --gutter: clamp(16px, 3.6vw, 48px);
+  --header: 64px;
+  --stuck: 64px;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #0e1613;
+  --panel: #16211d;
+  --ink: #e8efea;
+  --muted: #a3b3aa;
+  --line: #2d3d36;
+  --field: #64776d;
+  --sign: #007a50;
+  --sign-deep: #00935f;
+  --on-sign: #ffffff;
+  --link: #6fcfa3;
+  --tint: #1b2e26;
+  --route: #ff5a6b;
+  --water: #7fb8dc;
+  --water-soft: #29506a;
+  --track: #58a885;
+  --warn: #f0b35c;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { min-width: 320px; background: var(--ground); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--stuck) + 16px); }
+body { margin: 0; color: var(--ink); background: var(--ground); font: 400 1.0625rem/1.55 var(--text); overflow-wrap: break-word; }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.1; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; hyphenate-limit-chars: 10 4 4; }
+p { text-wrap: pretty; }
+img, svg { display: block; max-width: 100%; }
+img { height: auto; }
+a { color: var(--link); text-underline-offset: .2em; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--water); outline-offset: 2px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.skip-link { position: absolute; left: var(--gutter); top: 8px; z-index: 2000; padding: 12px 18px; background: var(--ink); color: var(--ground); transform: translateY(-300%); }
+.skip-link:focus { transform: none; }
+
+.global-header { position: sticky; top: 0; z-index: 1100; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: var(--header); padding: 0 var(--gutter); background: var(--ground); border-bottom: 1px solid var(--line); }
+.global-brand { display: inline-flex; align-items: center; min-height: 44px; color: var(--on-sign); text-decoration: none; }
+.global-brand span { display: block; padding: 5px 26px 6px 12px; background: var(--sign); clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 0 100%); font: 700 1.25rem/1.2 var(--display); }
+.global-brand:hover span { background: var(--sign-deep); }
+.global-nav { display: flex; gap: clamp(4px, 2vw, 20px); }
+.global-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; color: var(--ink); font-weight: 600; text-decoration: none; }
+.global-nav a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
+.global-nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--sign); text-decoration-thickness: 3px; text-underline-offset: .4em; }
+/* On phones the header scrolls away and may wrap when the text is enlarged. */
+@media (max-width: 599px) {
+  :root { --stuck: 0px; }
+  .global-header { position: static; flex-wrap: wrap; gap: 0 16px; }
+  .global-nav { flex-wrap: wrap; margin-left: -10px; }
+}
+
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 16px; border: 1px solid var(--field); border-radius: 4px; background: var(--panel); color: var(--ink); font-weight: 600; line-height: 1.2; text-decoration: none; }
+.button:hover { border-color: var(--ink); }
+.button-primary { border-color: var(--sign); background: var(--sign); color: var(--on-sign); }
+.button-primary:hover { border-color: var(--sign-deep); background: var(--sign-deep); }
+.button[aria-pressed="true"]:not(.button-primary) { border-color: var(--sign); background: var(--tint); }
+.button svg { flex: none; width: 20px; height: 20px; }
+
+/* Direction plate in the manner of cycle route signposts */
+.sign { --tip: 26px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; align-content: center; gap: 4px 20px; min-height: 64px; padding: 10px calc(var(--tip) + 14px) 10px 18px; background: var(--sign); color: var(--on-sign); text-decoration: none; clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%); }
+.sign strong { min-width: 0; overflow-wrap: anywhere; hyphens: auto; font: 700 clamp(1.25rem, 1rem + 1vw, 1.6rem)/1.15 var(--display); }
+.sign span { font: 600 1.125rem/1.2 var(--display); font-variant-numeric: tabular-nums; text-align: right; }
+.sign:hover { background: var(--sign-deep); }
+.sign:focus-visible { outline: none; box-shadow: inset 0 0 0 4px var(--ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

@@ -8,6 +8,7 @@ const KEYS = Object.freeze({
 });
 const MAX_IMPORT_BYTES = 1024 * 1024;
 const MAX_LOG_ENTRIES = 1000;
+const MAX_COMPARE = 4;
 const ROUTE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ENTRY_ID_RE = /^log_[a-zA-Z0-9_]{1,80}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -50,6 +51,7 @@ function readIdList(key, maximum) {
 }
 
 const StorageAndLog = {
+  MAX_COMPARE,
   getFavorites() { return readIdList(KEYS.FAVORITES, 500); },
   isFavorite(routeId) { return this.getFavorites().includes(routeId); },
   toggleFavorite(routeId) {
@@ -63,14 +65,15 @@ const StorageAndLog = {
     return added;
   },
 
-  getCompareList() { return readIdList(KEYS.COMPARE, 4); },
+  getCompareList() { return readIdList(KEYS.COMPARE, MAX_COMPARE); },
   isInCompare(routeId) { return this.getCompareList().includes(routeId); },
+  /** Returns true when added, false when removed, null when the comparison is full. */
   toggleCompare(routeId) {
     if (typeof routeId !== 'string' || !ROUTE_ID_RE.test(routeId)) return false;
     const list = this.getCompareList();
     const index = list.indexOf(routeId);
     const added = index < 0;
-    if (added && list.length >= 4) { alert('Du kannst maximal 4 Touren gleichzeitig im Vergleich gegenüberstellen!'); return false; }
+    if (added && list.length >= MAX_COMPARE) return null;
     if (added) list.push(routeId); else list.splice(index, 1);
     try { localStorage.setItem(KEYS.COMPARE, JSON.stringify(list)); } catch (_) {}
     this.notifyChange('compare', { routeId, added, list });
@@ -88,23 +91,25 @@ const StorageAndLog = {
       return parsed.slice(0, MAX_LOG_ENTRIES).map(item => normaliseLogEntry(item)).filter(Boolean);
     } catch (_) { return []; }
   },
+  /** Returns the stored entry or null when the input is not a valid ride or storage is unavailable. */
   addRideLogEntry(entry) {
     const now = new Date();
     const candidate = {
       id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       date: DATE_RE.test(entry.date || '') ? entry.date : now.toISOString().slice(0, 10),
-      routeId: ROUTE_ID_RE.test(entry.routeId || '') ? entry.routeId : 'kluet-feierabendrunde',
-      routeName: boundedString(entry.routeName, 160, 'Klüt-Feierabendrunde'),
+      routeId: entry.routeId,
+      routeName: boundedString(entry.routeName, 160),
       durationMinutes: Math.max(1, Math.min(1440, Math.round(Number(entry.durationMinutes) || 90))),
-      batteryUsedPercent: Math.max(0, Math.min(100, Math.round(Number(entry.batteryUsedPercent) || 25))),
-      weather: boundedString(entry.weather, 200, 'Sonnig, 18°C'),
-      surfaceCondition: boundedString(entry.surfaceCondition, 200, 'Trocken & griffig'),
+      batteryUsedPercent: Math.max(0, Math.min(100, Math.round(Number(entry.batteryUsedPercent) || 0))),
+      weather: boundedString(entry.weather, 200),
+      surfaceCondition: boundedString(entry.surfaceCondition, 200),
       rating: Math.max(1, Math.min(5, Math.round(Number(entry.rating) || 5))),
       notes: boundedString(entry.notes, 4000), createdAt: now.toISOString()
     };
     const newEntry = normaliseLogEntry(candidate);
+    if (!newEntry) return null;
     const log = [newEntry, ...this.getRideLog()].slice(0, MAX_LOG_ENTRIES);
-    try { localStorage.setItem(KEYS.LOGBOOK, JSON.stringify(log)); } catch (_) {}
+    try { localStorage.setItem(KEYS.LOGBOOK, JSON.stringify(log)); } catch (_) { return null; }
     this.notifyChange('logbook', { entry: newEntry, list: log });
     return newEntry;
   },
@@ -118,7 +123,7 @@ const StorageAndLog = {
     const anchor = document.createElement('a');
     const objectUrl = URL.createObjectURL(blob);
     anchor.href = objectUrl;
-    anchor.download = `domse_fahrtenbuch_export_${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.download = `fahrtenbuch-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(objectUrl);
   },
   importLogJson(jsonString) {
@@ -139,4 +144,4 @@ const StorageAndLog = {
 };
 
 if (typeof window !== 'undefined') window.StorageAndLog = StorageAndLog;
-if (typeof module !== 'undefined' && module.exports) module.exports = { StorageAndLog, normaliseLogEntry, MAX_IMPORT_BYTES, MAX_LOG_ENTRIES };
+if (typeof module !== 'undefined' && module.exports) module.exports = { StorageAndLog, normaliseLogEntry, MAX_IMPORT_BYTES, MAX_LOG_ENTRIES, MAX_COMPARE };

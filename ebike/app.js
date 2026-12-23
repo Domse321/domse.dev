@@ -1,1408 +1,687 @@
-/**
- * app.js
- * Main entry point and orchestrator for the Domse E-Bike Trail & Sport App.
- * Manages state, routing, dynamic views, and integrates local modules.
- */
+/** Tour finder for domse.dev: list with overview map, tour page, comparison and ride log. */
+(function () {
+  'use strict';
+  const C = window.EbikeCore;
+  const Store = window.StorageAndLog;
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const BIKE_KEY = 'domse_ebike_bike_v1';
+  const VERSION = new URL(document.currentScript.src).searchParams.get('v') || '1';
+  const PAGE = 14;
+  const TITLE = 'E-Bike-Touren im Weserbergland';
 
-const _SvgMapEngine = (typeof window !== 'undefined' && window.SvgMapEngine) || (typeof global !== 'undefined' && global.SvgMapEngine) || (typeof SvgMapEngine !== 'undefined' ? SvgMapEngine : {});
-const _ScoringAndBattery = (typeof window !== 'undefined' && window.ScoringAndBattery) || (typeof global !== 'undefined' && global.ScoringAndBattery) || (typeof ScoringAndBattery !== 'undefined' ? ScoringAndBattery : {});
-const _StorageAndLog = (typeof window !== 'undefined' && window.StorageAndLog) || (typeof global !== 'undefined' && global.StorageAndLog) || (typeof StorageAndLog !== 'undefined' ? StorageAndLog : {});
-const _Security = (typeof window !== 'undefined' && window.EbikeSecurity) || (typeof globalThis !== 'undefined' && globalThis.EbikeSecurity) || {};
-const h = value => _Security.escapeHtml(value);
+  /* ---------- helpers ---------- */
 
-// Application State
-const AppState = {
-  allRoutes: [],
-  bikeInfo: null,
-  scoringModel: null,
-  activeFilter: {
-    mood: 'alle',       // 'alle', 'feierabend', 'kurz', 'halbtag', 'tagestour'
-    bikeProfile: 'alle',// 'alle', 'mtb', 'ebike'
-    difficulty: 'alle', // 'alle', 'leicht', 'mittel', 'sportlich'
-    search: '',
-    sort: 'score_desc',
-    showOnlyFavs: false
-  },
-  currentRouteId: null,
-  currentTab: 'ebike', // 'ebike' | 'sport'
-  theme: (typeof localStorage !== 'undefined' && localStorage.getItem('domse_theme_v1')) || 'light',
-  visibleCardCount: 6  // Critique (3): curated initial set
-};
-
-const ImageViewerState = {
-  items: [],
-  index: 0,
-  scale: 1,
-  panX: 0,
-  panY: 0,
-  pointers: new Map(),
-  dragOrigin: null,
-  pinchDistance: 0,
-  pinchScale: 1,
-  transformAnimation: null,
-  previousFocus: null
-};
-
-// Initialize Application
-if (typeof document !== 'undefined') {
-  document.addEventListener('DOMContentLoaded', async () => {
-    initTheme();
-    setupHeaderEvents();
-    setupMobileDockEvents();
-    setupModalEvents();
-    setupImageViewerEvents();
-
-    if (!await loadRoutesData()) return;
-
-    // Listen to storage/log updates
-    _StorageAndLog.subscribe('favorites', updateHeaderCounters);
-    _StorageAndLog.subscribe('compare', updateHeaderCounters);
-    updateHeaderCounters();
-
-    // Route hash listener
-    window.addEventListener('hashchange', handleHashRouting);
-    handleHashRouting();
-  });
-}
-
-/**
- * Initializes visual theme (daylight or alpenglow dark mode).
- */
-function initTheme() {
-  if (typeof document === 'undefined') return;
-  document.documentElement.setAttribute('data-theme', AppState.theme);
-  const toggleBtn = document.getElementById('btnToggleTheme');
-  if (toggleBtn) {
-    const svg = AppState.theme === 'dark'
-      ? '<svg class="icon-theme" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 2a1 1 0 011 1v1a1 1 0 11-2 0V3a1 1 0 011-1zm4 8a4 4 0 11-8 0 4 4 0 018 0zm-.464 4.95l.707.707a1 1 0 001.414-1.414l-.707-.707a1 1 0 00-1.414 1.414zm2.12-10.607a1 1 0 010 1.414l-.706.707a1 1 0 11-1.414-1.414l.707-.707a1 1 0 011.414 0zM17 11a1 1 0 100-2h-1a1 1 0 100 2h1zm-7 4a1 1 0 011 1v1a1 1 0 11-2 0v-1a1 1 0 011-1zM5.05 6.464A1 1 0 106.465 5.05l-.708-.707a1 1 0 00-1.414 1.414l.707.707zm1.414 8.486l-.707.707a1 1 0 01-1.414-1.414l.707-.707a1 1 0 011.414 1.414zM4 11a1 1 0 100-2H3a1 1 0 000 2h1z" clip-rule="evenodd"/></svg>'
-      : '<svg class="icon-theme" viewBox="0 0 20 20" fill="currentColor"><path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z"/></svg>';
-    toggleBtn.innerHTML = svg;
-  }
-}
-
-function toggleTheme() {
-  AppState.theme = AppState.theme === 'dark' ? 'light' : 'dark';
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('domse_theme_v1', AppState.theme);
-  }
-  initTheme();
-}
-
-/**
- * Loads data/routes.json and initializes routes array.
- */
-async function loadRoutesData() {
-  try {
-    const resp = await fetch('data/routes.json');
-    if (!resp.ok) throw new Error('Could not load routes.json');
-    const data = await resp.json();
-    if (!_Security.validateRouteCatalog(data)) throw new Error('Invalid route catalog');
-    AppState.allRoutes = data.routes;
-    AppState.bikeInfo = data.bike || null;
-    AppState.scoringModel = data.scoring_model || null;
-    return true;
-  } catch (err) {
-    console.error('Error loading routes data:', err);
-    const mainEl = document.getElementById('appMain');
-    if (mainEl) {
-      mainEl.innerHTML = `
-        <div class="error-notice-card data-load-error">
-          <h3>Fehler beim Laden der Streckendaten</h3>
-          <p>Bitte überprüfe, ob die App über einen lokalen Webserver (z.B. python3 -m http.server) gestartet wurde und data/routes.json vorhanden ist.</p>
-        </div>
-      `;
+  /** Builds an element. Text is always inserted as text, never parsed as HTML. */
+  function h(tag, props, ...children) {
+    const node = document.createElement(tag);
+    for (const key in props || {}) {
+      const value = props[key];
+      if (value === null || value === undefined || value === false) continue;
+      if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key === 'class') node.className = value;
+      else if (key in node && typeof value !== 'string') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
     }
-    return false;
+    node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+    return node;
   }
-}
-
-/**
- * Header counter updates for compare list and favorites.
- */
-function updateHeaderCounters() {
-  if (typeof document === 'undefined') return;
-  const compareCount = _StorageAndLog.getCompareList().length;
-  const favCount = _StorageAndLog.getFavorites().length;
-
-  const comparePill = document.getElementById('compareCountPill');
-  const favPill = document.getElementById('favCountPill');
-
-  if (comparePill) comparePill.textContent = compareCount;
-  if (favPill) favPill.textContent = favCount;
-}
-
-/**
- * Sets up global header events (Nav links, Compare pill, Fav pill, Theme toggle).
- */
-function setupHeaderEvents() {
-  if (typeof document === 'undefined') return;
-  document.getElementById('btnToggleTheme')?.addEventListener('click', toggleTheme);
-
-  document.getElementById('btnOpenCompare')?.addEventListener('click', () => {
-    openCompareModal();
-  });
-
-  document.getElementById('btnFilterFavs')?.addEventListener('click', () => {
-    AppState.activeFilter.showOnlyFavs = !AppState.activeFilter.showOnlyFavs;
-    const btn = document.getElementById('btnFilterFavs');
-    if (btn) btn.classList.toggle('favorite-filter-active', AppState.activeFilter.showOnlyFavs);
-    if (window.location.hash.startsWith('#/tour/') || window.location.hash.includes('sport')) {
-      window.location.hash = '#/ebike';
-    } else {
-      renderEbikeExplorerView();
-    }
-  });
-}
-
-/**
- * Sets up mobile bottom dock event handlers (Rule 7).
- */
-function setupMobileDockEvents() {
-  if (typeof document === 'undefined') return;
-  const dockBtns = document.querySelectorAll('#mobileDock .dock-btn');
-  dockBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = btn.getAttribute('data-target');
-      dockBtns.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      if (target === 'spontan') {
-        window.location.hash = '#/ebike';
-        setTimeout(() => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }, 50);
-      } else if (target === 'ebike') {
-        window.location.hash = '#/ebike';
-      } else if (target === 'compare') {
-        openCompareModal();
-      } else if (target === 'sport') {
-        window.location.hash = '#/sport';
-      }
-    });
-  });
-}
-
-function closeCompareModal() {
-  if (typeof document === 'undefined') return;
-  document.getElementById('compareModalOverlay')?.classList.remove('open');
-  document.body.classList.remove('modal-open');
-}
-
-/**
- * Sets up comparison modal events.
- */
-function setupModalEvents() {
-  if (typeof document === 'undefined') return;
-  const overlay = document.getElementById('compareModalOverlay');
-  document.getElementById('btnCloseCompare')?.addEventListener('click', closeCompareModal);
-  overlay?.addEventListener('click', (e) => {
-    if (e.target === overlay) closeCompareModal();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && overlay?.classList.contains('open')) closeCompareModal();
-  });
-}
-
-function clampImageViewerScale(value) {
-  return Math.min(5, Math.max(1, Number(value) || 1));
-}
-
-function applyImageViewerTransform() {
-  if (typeof document === 'undefined') return;
-  const image = document.getElementById('imageViewerImage');
-  const stage = document.getElementById('imageViewerStage');
-  const canvas = stage?.querySelector('.image-viewer-canvas');
-  if (!image || !stage || !canvas) return;
-
-  ImageViewerState.scale = clampImageViewerScale(ImageViewerState.scale);
-  if (ImageViewerState.scale === 1) {
-    ImageViewerState.panX = 0;
-    ImageViewerState.panY = 0;
-  } else {
-    const maxX = canvas.clientWidth * (ImageViewerState.scale - 1) / 2;
-    const maxY = canvas.clientHeight * (ImageViewerState.scale - 1) / 2;
-    ImageViewerState.panX = Math.max(-maxX, Math.min(maxX, ImageViewerState.panX));
-    ImageViewerState.panY = Math.max(-maxY, Math.min(maxY, ImageViewerState.panY));
+  /** replaceChildren that skips empty values like h() does. */
+  const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  function icon(d) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'icon');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+    return svg;
   }
-
-  const transform = `translate3d(${ImageViewerState.panX}px, ${ImageViewerState.panY}px, 0) scale(${ImageViewerState.scale})`;
-  ImageViewerState.transformAnimation?.cancel();
-  ImageViewerState.transformAnimation = image.animate(
-    [{ transform }, { transform }],
-    { duration: 1, fill: 'forwards' }
-  );
-  image.classList.toggle('is-zoomed', ImageViewerState.scale > 1);
-  stage.dataset.zoom = ImageViewerState.scale.toFixed(2);
-  stage.dataset.panX = Math.round(ImageViewerState.panX).toString();
-  stage.dataset.panY = Math.round(ImageViewerState.panY).toString();
-  const output = document.getElementById('imageViewerZoom');
-  if (output) output.textContent = `${Math.round(ImageViewerState.scale * 100)} %`;
-}
-
-function setImageViewerScale(nextScale) {
-  ImageViewerState.scale = clampImageViewerScale(nextScale);
-  applyImageViewerTransform();
-}
-
-function resetImageViewerTransform() {
-  ImageViewerState.scale = 1;
-  ImageViewerState.panX = 0;
-  ImageViewerState.panY = 0;
-  applyImageViewerTransform();
-}
-
-function renderImageViewerItem() {
-  if (typeof document === 'undefined' || ImageViewerState.items.length === 0) return;
-  const item = ImageViewerState.items[ImageViewerState.index];
-  const image = document.getElementById('imageViewerImage');
-  const title = document.getElementById('imageViewerTitle');
-  const counter = document.getElementById('imageViewerCounter');
-  const previous = document.getElementById('btnImageViewerPrev');
-  const next = document.getElementById('btnImageViewerNext');
-  const artist = document.getElementById('imageViewerArtist');
-  const license = document.getElementById('imageViewerLicense');
-  const source = document.getElementById('imageViewerSource');
-  if (!image || !title || !counter) return;
-
-  resetImageViewerTransform();
-  title.textContent = item.title;
-  counter.textContent = `Bild ${ImageViewerState.index + 1} von ${ImageViewerState.items.length}`;
-  image.alt = item.title;
-  image.classList.add('is-loading');
-  image.classList.remove('is-error');
-  image.src = item.safeUrl;
-  if (artist) artist.textContent = item.artist;
-  if (license) {
-    license.textContent = item.license;
-    license.href = item.safeLicenseUrl;
-  }
-  if (source) source.href = item.safeCommonsUrl;
-  const single = ImageViewerState.items.length < 2;
-  if (previous) previous.hidden = single;
-  if (next) next.hidden = single;
-}
-
-function openImageViewer(items, index, opener) {
-  if (typeof document === 'undefined' || !Array.isArray(items) || items.length === 0) return;
-  const overlay = document.getElementById('imageViewerOverlay');
-  if (!overlay) return;
-  ImageViewerState.items = items.map(item => ({
-    safeUrl: item.safeUrl,
-    title: String(item.title || 'Tourenbild'),
-    artist: String(item.artist || 'Urheber unbekannt'),
-    license: String(item.license || 'Lizenzangabe fehlt'),
-    safeLicenseUrl: _Security.safeExternalUrl(item.license_url, 'license'),
-    safeCommonsUrl: _Security.safeExternalUrl(item.commons_url, 'commons')
-  })).filter(item => item.safeLicenseUrl && item.safeCommonsUrl);
-  if (ImageViewerState.items.length === 0) return;
-  ImageViewerState.index = Math.max(0, Math.min(ImageViewerState.items.length - 1, Number(index) || 0));
-  ImageViewerState.previousFocus = opener || document.activeElement;
-  overlay.classList.add('open');
-  overlay.setAttribute('aria-hidden', 'false');
-  document.body.classList.add('modal-open');
-  renderImageViewerItem();
-  document.getElementById('btnImageViewerClose')?.focus();
-}
-
-function closeImageViewer() {
-  if (typeof document === 'undefined') return;
-  const overlay = document.getElementById('imageViewerOverlay');
-  if (!overlay?.classList.contains('open')) return;
-  overlay.classList.remove('open');
-  overlay.setAttribute('aria-hidden', 'true');
-  ImageViewerState.pointers.clear();
-  if (!document.getElementById('compareModalOverlay')?.classList.contains('open')) document.body.classList.remove('modal-open');
-  ImageViewerState.previousFocus?.focus?.();
-}
-
-function moveImageViewer(step) {
-  if (ImageViewerState.items.length < 2) return;
-  ImageViewerState.index = (ImageViewerState.index + step + ImageViewerState.items.length) % ImageViewerState.items.length;
-  renderImageViewerItem();
-}
-
-function pointerDistance(points) {
-  const [first, second] = points;
-  return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
-}
-
-function setupImageViewerEvents() {
-  if (typeof document === 'undefined') return;
-  const overlay = document.getElementById('imageViewerOverlay');
-  const stage = document.getElementById('imageViewerStage');
-  const image = document.getElementById('imageViewerImage');
-  if (!overlay || !stage || !image) return;
-
-  document.getElementById('btnImageViewerClose')?.addEventListener('click', closeImageViewer);
-  document.getElementById('btnImageViewerPrev')?.addEventListener('click', () => moveImageViewer(-1));
-  document.getElementById('btnImageViewerNext')?.addEventListener('click', () => moveImageViewer(1));
-  document.getElementById('btnImageZoomIn')?.addEventListener('click', () => setImageViewerScale(ImageViewerState.scale + 0.5));
-  document.getElementById('btnImageZoomOut')?.addEventListener('click', () => setImageViewerScale(ImageViewerState.scale - 0.5));
-  document.getElementById('btnImageZoomReset')?.addEventListener('click', resetImageViewerTransform);
-  image.addEventListener('load', () => image.classList.remove('is-loading'));
-  image.addEventListener('error', () => {
-    image.classList.remove('is-loading');
-    image.classList.add('is-error');
-  });
-  overlay.addEventListener('click', event => {
-    if (event.target === overlay) closeImageViewer();
-  });
-  stage.addEventListener('wheel', event => {
-    if (!overlay.classList.contains('open')) return;
-    event.preventDefault();
-    setImageViewerScale(ImageViewerState.scale + (event.deltaY < 0 ? 0.25 : -0.25));
-  }, { passive: false });
-  stage.addEventListener('dblclick', event => {
-    if (event.target.closest('button')) return;
-    setImageViewerScale(ImageViewerState.scale > 1 ? 1 : 2);
-  });
-  stage.addEventListener('pointerdown', event => {
-    if (event.target.closest('button')) return;
-    stage.setPointerCapture?.(event.pointerId);
-    ImageViewerState.pointers.set(event.pointerId, event);
-    if (ImageViewerState.pointers.size === 1) {
-      ImageViewerState.dragOrigin = { x: event.clientX - ImageViewerState.panX, y: event.clientY - ImageViewerState.panY };
-    } else if (ImageViewerState.pointers.size === 2) {
-      ImageViewerState.pinchDistance = pointerDistance([...ImageViewerState.pointers.values()]);
-      ImageViewerState.pinchScale = ImageViewerState.scale;
-    }
-  });
-  stage.addEventListener('pointermove', event => {
-    if (!ImageViewerState.pointers.has(event.pointerId)) return;
-    event.preventDefault();
-    ImageViewerState.pointers.set(event.pointerId, event);
-    const points = [...ImageViewerState.pointers.values()];
-    if (points.length === 2 && ImageViewerState.pinchDistance > 0) {
-      setImageViewerScale(ImageViewerState.pinchScale * pointerDistance(points) / ImageViewerState.pinchDistance);
-    } else if (points.length === 1 && ImageViewerState.scale > 1 && ImageViewerState.dragOrigin) {
-      ImageViewerState.panX = event.clientX - ImageViewerState.dragOrigin.x;
-      ImageViewerState.panY = event.clientY - ImageViewerState.dragOrigin.y;
-      applyImageViewerTransform();
-    }
-  });
-  const releasePointer = event => {
-    ImageViewerState.pointers.delete(event.pointerId);
-    if (ImageViewerState.pointers.size === 1) {
-      const remaining = [...ImageViewerState.pointers.values()][0];
-      ImageViewerState.dragOrigin = { x: remaining.clientX - ImageViewerState.panX, y: remaining.clientY - ImageViewerState.panY };
-    } else if (ImageViewerState.pointers.size === 0) {
-      ImageViewerState.dragOrigin = null;
-      ImageViewerState.pinchDistance = 0;
-    }
+  const ICONS = {
+    save: 'M6 3h12v18l-6-4.5L6 21z',
+    download: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+    share: 'M12 15V3M8 7l4-4 4 4M5 12v8h14v-8',
+    compare: 'M7 4v16M17 4v16M3 9h8M13 15h8',
+    back: 'M15 5l-7 7 7 7',
+    navigate: 'M12 3l7 18-7-4-7 4z'
   };
-  stage.addEventListener('pointerup', releasePointer);
-  stage.addEventListener('pointercancel', releasePointer);
-  document.addEventListener('keydown', event => {
-    if (!overlay.classList.contains('open')) return;
-    if (event.key === 'Tab') {
-      const focusable = [...overlay.querySelectorAll('a[href], button:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])')]
-        .filter(element => !element.hidden && element.getAttribute('aria-hidden') !== 'true');
-      if (!focusable.length) {
-        event.preventDefault();
-        overlay.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    } else if (event.key === 'Escape') closeImageViewer();
-    else if (event.key === 'ArrowLeft') moveImageViewer(-1);
-    else if (event.key === 'ArrowRight') moveImageViewer(1);
-    else if (event.key === '+' || event.key === '=') setImageViewerScale(ImageViewerState.scale + 0.5);
-    else if (event.key === '-') setImageViewerScale(ImageViewerState.scale - 0.5);
-    else if (event.key === '0') resetImageViewerTransform();
-  });
-}
+  const number = (value, digits = 0) => value.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const kmText = (r) => `${number(r.km, r.km < 100 ? 1 : 0)} km`;
+  const timeText = (r) => `ca. ${C.formatMinutes(C.rideMinutes(r, state.bike.mode))}`;
+  const image = (poi, small) => `catalog/img/${poi.id}${small ? '-s' : ''}.webp?v=${VERSION}`;
+  const dateText = (iso, options) => new Date(`${iso}T12:00:00`).toLocaleDateString('de-DE', options);
+  const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 
-/**
- * Router handling via URL hash changes.
- */
-function handleHashRouting() {
-  if (typeof window === 'undefined') return;
-  const hash = window.location.hash || '#/ebike';
-  const navEbike = document.getElementById('navEbike');
-  const navSport = document.getElementById('navSport');
-
-  if (hash.startsWith('#/tour/')) {
-    cardTrackLoadController?.abort();
-    let encodedId = hash.slice('#/tour/'.length);
-    try { encodedId = decodeURIComponent(encodedId); } catch (_) { encodedId = ''; }
-    const routeId = _Security.safeRouteId(encodedId.trim(), AppState.allRoutes.map(route => route.id));
-    if (!routeId) {
-      AppState.currentRouteId = null;
-      renderUnknownRouteView();
-      return;
-    }
-    AppState.currentRouteId = routeId;
-    if (navEbike) navEbike.classList.add('active');
-    if (navSport) navSport.classList.remove('active');
-    renderTourDetailView(routeId);
-  } else if (hash.startsWith('#/sport')) {
-    cardTrackLoadController?.abort();
-    AppState.currentRouteId = null;
-    AppState.currentTab = 'sport';
-    if (navEbike) navEbike.classList.remove('active');
-    if (navSport) navSport.classList.add('active');
-    updateMobileDockActive('sport');
-    renderSportAndLogView();
-  } else {
-    // Default E-Bike Explorer
-    AppState.currentRouteId = null;
-    AppState.currentTab = 'ebike';
-    if (navEbike) navEbike.classList.add('active');
-    if (navSport) navSport.classList.remove('active');
-    updateMobileDockActive('ebike');
-    renderEbikeExplorerView();
+  let toastTimer;
+  function toast(message) {
+    const box = $('#toast');
+    box.textContent = message;
+    box.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { box.classList.remove('is-visible'); box.textContent = ''; }, 4500);
   }
-}
 
-function renderUnknownRouteView() {
-  const main = document.getElementById('appMain');
-  if (!main) return;
-  main.replaceChildren();
-  const card = document.createElement('div');
-  card.className = 'error-notice-card route-not-found';
-  const title = document.createElement('h3');
-  title.textContent = 'Tour nicht gefunden.';
-  const back = document.createElement('a');
-  back.href = '#/ebike';
-  back.className = 'btn-toolbar-main route-not-found-back';
-  back.textContent = '← Zurück zur Tourenübersicht';
-  card.append(title, back);
-  main.append(card);
-}
+  function saveFile(name, type, content) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const link = h('a', { href: url, download: name });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
 
-function updateMobileDockActive(tab) {
-  if (typeof document === 'undefined') return;
-  const dockBtns = document.querySelectorAll('#mobileDock .dock-btn');
-  dockBtns.forEach(btn => {
-    btn.classList.toggle('active', btn.getAttribute('data-target') === tab);
+  async function getJson(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  /* ---------- state ---------- */
+
+  const state = {
+    routes: [], byId: new Map(), pois: new Map(), text: new Map(),
+    bike: C.normaliseBike(null), filters: {}, results: [], shown: PAGE,
+    position: null, map: null, listScroll: 0, view: null, cleanup: null
+  };
+  const tracks = new Map();
+  const forecasts = new Map();
+
+  try { state.bike = C.normaliseBike(JSON.parse(localStorage.getItem(BIKE_KEY))); } catch (_) { /* keep defaults */ }
+  function setBike(change) {
+    state.bike = C.normaliseBike({ ...state.bike, ...change });
+    try { localStorage.setItem(BIKE_KEY, JSON.stringify(state.bike)); } catch (_) { /* session only */ }
+  }
+
+  function loadTrack(id) {
+    if (!tracks.has(id)) {
+      tracks.set(id, getJson(`catalog/tracks/${id}.json?v=${VERSION}`).then((t) => {
+        if (!C.validateTrack(t)) throw new Error('Ungültige Streckendaten');
+        return t;
+      }).catch((e) => { tracks.delete(id); throw e; }));
+    }
+    return tracks.get(id);
+  }
+
+  /* ---------- list ---------- */
+
+  const form = $('#filters');
+  const phone = matchMedia('(max-width: 959px)');
+
+  function readFilters() {
+    const data = new FormData(form);
+    state.filters = {
+      q: data.get('q').trim(), region: data.get('region'), length: data.get('length'), climb: data.get('climb'),
+      sort: data.get('sort'), paved: data.has('paved'), fits: data.has('fits')
+    };
+  }
+
+  function tourRow(r) {
+    const cover = state.pois.get(r.cover);
+    const photo = cover.photo
+      ? h('img', { src: image(cover, true), alt: '', width: '112', height: '84', loading: 'lazy', decoding: 'async' })
+      : null;
+    const link = h('a', { class: 'tour-row', href: `#/tour/${r.id}`, 'data-id': r.id },
+      h('span', { class: 'tour-photo' }, photo),
+      h('span', { class: 'tour-main' },
+        h('strong', null, r.name),
+        h('span', { class: 'tour-start' }, `ab ${r.start}`),
+        Store.isFavorite(r.id) && h('span', { class: 'tour-saved' }, icon(ICONS.save), 'gemerkt')),
+      h('span', { class: 'tour-figures' },
+        h('b', null, kmText(r)), h('span', null, `${number(r.up)} hm`), EbikeProfile.mini(r.prof)));
+    link.addEventListener('mouseenter', () => state.map?.highlight(r.id));
+    link.addEventListener('mouseleave', () => state.map?.highlight(null));
+    link.addEventListener('focus', () => state.map?.highlight(r.id));
+    return h('li', null, link);
+  }
+
+  function renderList() {
+    const saved = state.view === 'saved';
+    const favourites = Store.getFavorites();
+    state.results = C.filterRoutes(state.routes, { ...state.filters, favourites: saved }, {
+      text: state.text, bike: state.bike, favourites, position: state.position
+    });
+    const count = state.results.length;
+    $('#tourList').replaceChildren(...state.results.slice(0, state.shown).map(tourRow));
+    const rest = count - state.shown;
+    $('#showMore').hidden = rest <= 0;
+    $('#showMore').textContent = `${rest} weitere Touren zeigen`;
+    const panel = ['region', 'length', 'climb', 'paved', 'fits'].filter((k) => state.filters[k]).length;
+    const active = panel + (state.filters.q ? 1 : 0);
+    $('#filterCount').hidden = !panel;
+    $('#filterCount').textContent = String(panel);
+    $('#resetFilters').hidden = !active;
+    $('#randomTour').hidden = count < 2;
+    $('#resultCount').textContent = count
+      ? `${count} ${count === 1 ? 'Tour' : 'Touren'}, ${number(state.results.reduce((s, r) => s + r.km, 0))} km`
+      : active ? 'Keine Tour passt zu dieser Auswahl.' : 'Noch keine Tour gemerkt. Auf jeder Tourseite gibt es dafür „Merken“.';
+    $('#bikeSummary').textContent = `${state.bike.battery} Wh, ${state.bike.weight} kg, Stufe ${C.MODES[state.bike.mode].label}`;
+    state.map?.show(state.results.map((r) => r.id));
+  }
+
+  function showPick(id) {
+    const box = $('#mapPick');
+    const r = id && state.byId.get(id);
+    box.hidden = !r;
+    if (!r) { box.replaceChildren(); return; }
+    box.replaceChildren(h('a', { class: 'sign', href: `#/tour/${r.id}` },
+      h('strong', null, r.name), h('span', null, kmText(r), h('br'), `${number(r.up)} hm`)));
+  }
+
+  function ensureMap() {
+    if (state.map || (phone.matches && !$('#viewList').classList.contains('show-map'))) return;
+    state.map = EbikeMap.overview($('#overviewMap'), $('#finderMap'), state.routes, showPick);
+    state.map.show(state.results.map((r) => r.id));
+  }
+
+  function setupList() {
+    const regions = [...new Set(state.routes.map((r) => r.region))].sort((a, b) => a.localeCompare(b, 'de'));
+    form.elements.region.append(...regions.map((r) => h('option', { value: r }, r)));
+    if (!('geolocation' in navigator)) $('#sortNear').remove();
+    form.addEventListener('submit', (e) => { e.preventDefault(); document.activeElement.blur(); });
+    let timer;
+    form.addEventListener('input', (e) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        readFilters();
+        state.shown = PAGE;
+        if (e.target.name === 'sort' && state.filters.sort === 'nah' && !state.position) sortByPosition();
+        else renderList();
+      }, e.target.name === 'q' ? 140 : 0);
+    });
+    $('#filterToggle').addEventListener('click', (e) => {
+      const panel = $('#filterPanel');
+      panel.hidden = !panel.hidden;
+      e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+    });
+    if (!phone.matches) $('#filterToggle').click();
+    $('#resetFilters').addEventListener('click', () => { form.reset(); readFilters(); state.shown = PAGE; renderList(); form.elements.q.focus(); });
+    $('#showMore').addEventListener('click', () => {
+      const first = state.shown;
+      state.shown = state.results.length;
+      renderList();
+      $('#tourList').children[first]?.firstChild.focus({ preventScroll: true });
+    });
+    $('#randomTour').addEventListener('click', () => {
+      const pick = state.results[Math.floor(Math.random() * state.results.length)];
+      if (pick) location.hash = `#/tour/${pick.id}`;
+    });
+    $('#viewSwitch').addEventListener('click', (e) => {
+      const on = $('#viewList').classList.toggle('show-map');
+      e.currentTarget.setAttribute('aria-pressed', String(on));
+      e.currentTarget.textContent = on ? 'Liste zeigen' : 'Karte zeigen';
+      ensureMap();
+      window.scrollTo(0, 0);
+      if (on) requestAnimationFrame(() => { state.map.map.invalidateSize(); state.map.fit(); });
+    });
+    phone.addEventListener('change', () => { if (state.view === 'list' || state.view === 'saved') ensureMap(); });
+  }
+
+  function sortByPosition() {
+    toast('Standort wird bestimmt …');
+    navigator.geolocation.getCurrentPosition((p) => {
+      state.position = [p.coords.longitude, p.coords.latitude];
+      toast('Nach Entfernung zum Startpunkt sortiert.');
+      renderList();
+    }, () => {
+      form.elements.sort.value = '';
+      readFilters();
+      renderList();
+      toast('Der Standort ist nicht verfügbar. Die Sortierung bleibt unverändert.');
+    }, { timeout: 15000, maximumAge: 300000 });
+  }
+
+  /* ---------- photos ---------- */
+
+  function credit(poi) {
+    const p = poi.photo;
+    const out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+    return [`${poi.name}. Foto: `, out(p.page, p.by), ', ', p.licenceUrl ? out(p.licenceUrl, p.licence) : p.licence];
+  }
+
+  const dialog = $('#photoDialog');
+  let photos = [];
+  let photoIndex = 0;
+  function showPhoto(index) {
+    photoIndex = (index + photos.length) % photos.length;
+    const poi = photos[photoIndex];
+    const img = $('#photoImage');
+    img.src = image(poi);
+    img.alt = poi.name;
+    $('#photoCaption').replaceChildren(...credit(poi));
+    $('#photoPrev').hidden = $('#photoNext').hidden = photos.length < 2;
+  }
+  function openPhotos(list, poi) {
+    photos = list;
+    showPhoto(list.indexOf(poi));
+    dialog.showModal();
+    $('#photoClose').focus();
+  }
+  $('#photoPrev').addEventListener('click', () => showPhoto(photoIndex - 1));
+  $('#photoNext').addEventListener('click', () => showPhoto(photoIndex + 1));
+  $('#photoClose').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') showPhoto(photoIndex - 1);
+    if (e.key === 'ArrowRight') showPhoto(photoIndex + 1);
   });
-}
 
-/**
- * Picks a featured tour for the hero section — top-scoring route with imagery.
- */
-function pickFeaturedTour() {
-  const withGallery = AppState.allRoutes.filter(r => r.gallery && r.gallery.length > 0);
-  if (withGallery.length === 0) return AppState.allRoutes[0] || null;
-  withGallery.sort((a, b) => _ScoringAndBattery.computeScore(b) - _ScoringAndBattery.computeScore(a));
-  return withGallery[0];
-}
+  /* ---------- tour page ---------- */
 
-/**
- * Generates a mini SVG track preview for route cards — Critique (4).
- */
-function renderCardTrackSvg(route) {
-  const trackFile = _Security.safeDataFile(route.track_geojson_file || `tracks/${h(route.id)}.geojson`, 'track');
-  if (!trackFile) return '';
-  // Returns a placeholder that will be lazily loaded
-  return `<div class="card-track-poster" data-track="${h(trackFile)}" data-route-id="${h(route.id)}">
-    <svg class="card-track-svg" viewBox="0 0 400 220" preserveAspectRatio="xMidYMid meet">
-      <defs>
-        <radialGradient id="cbg_${h(route.id)}" cx="50%" cy="50%" r="60%">
-          <stop offset="0%" stop-color="#1e4431" stop-opacity="0.6"/>
-          <stop offset="100%" stop-color="#0e1a13" stop-opacity="0.95"/>
-        </radialGradient>
-      </defs>
-      <rect width="100%" height="100%" fill="url(#cbg_${h(route.id)})"/>
-      <text x="200" y="115" text-anchor="middle" fill="#2d5a41" font-size="11" font-weight="600" letter-spacing="3">STRECKENKARTE</text>
-    </svg>
-  </div>`;
-}
+  function toggleButton(label, pressedLabel, iconName, isOn, toggle) {
+    const button = h('button', { class: 'button', type: 'button' });
+    const sync = () => {
+      const on = isOn();
+      button.setAttribute('aria-pressed', String(on));
+      button.replaceChildren(icon(ICONS[iconName]), on ? pressedLabel : label);
+    };
+    button.addEventListener('click', () => { toggle(); sync(); });
+    sync();
+    return button;
+  }
+  const saveButton = (r) => toggleButton('Merken', 'Gemerkt', 'save', () => Store.isFavorite(r.id), () => Store.toggleFavorite(r.id));
+  const compareButton = (r) => toggleButton('Vergleichen', 'Im Vergleich', 'compare', () => Store.isInCompare(r.id), () => {
+    if (Store.toggleCompare(r.id) === null) toast('Im Vergleich ist Platz für vier Touren. Entferne dort zuerst eine.');
+  });
 
-/**
- * Lazily loads track previews for visible cards — Critique (4).
- */
-let cardTrackLoadController = null;
-
-async function lazyLoadCardTracks(signal) {
-  const posters = document.querySelectorAll('.card-track-poster[data-track]');
-  for (const poster of posters) {
-    const trackFile = poster.getAttribute('data-track');
-    const routeId = poster.getAttribute('data-route-id');
-    const safeTrack = _Security.safeDataFile(trackFile, 'track');
-    if (!safeTrack || poster.classList.contains('loaded')) continue;
-    poster.classList.add('loaded');
-
+  async function share(r) {
+    const url = `${location.origin}${location.pathname}#/tour/${r.id}`;
     try {
-      const geoJson = await _SvgMapEngine.fetchTrack(safeTrack, { signal, purpose: 'preview' });
-      if (signal?.aborted || !poster.isConnected) return;
-      if (!geoJson) continue;
-      const coords = _SvgMapEngine.getCoordinates(geoJson);
-      if (!coords || coords.length < 2) continue;
-
-      const width = 400, height = 220;
-      const proj = _SvgMapEngine.computeBoundsAndScale(coords, width, height, 30);
-      if (!proj) continue;
-      const trackPath = _SvgMapEngine.generateSvgPath(coords, proj);
-      const topo = _SvgMapEngine.generateTopoBackground(width, height);
-
-      poster.querySelector('.card-track-svg').innerHTML = `
-        <defs>
-          <radialGradient id="cbg_${h(routeId)}" cx="50%" cy="50%" r="60%">
-            <stop offset="0%" stop-color="#1e4431" stop-opacity="0.6"/>
-            <stop offset="100%" stop-color="#0e1a13" stop-opacity="0.95"/>
-          </radialGradient>
-          <filter id="cglow_${h(routeId)}" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="blur"/>
-            <feComposite in="SourceGraphic" in2="blur" operator="over"/>
-          </filter>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#cbg_${h(routeId)})"/>
-        <g opacity="0.5">${topo}</g>
-        <path d="${trackPath}" fill="none" stroke="#000" stroke-opacity="0.4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="${trackPath}" fill="none" stroke="#ff6b35" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#cglow_${h(routeId)})"/>
-      `;
+      if (navigator.share) await navigator.share({ title: r.name, text: `${r.name}, ${kmText(r)}, ${number(r.up)} hm`, url });
+      else { await navigator.clipboard.writeText(url); toast('Link kopiert.'); }
     } catch (e) {
-      // silently continue
-    }
-  }
-}
-
-/* =========================================================================
- * VIEW 1: E-BIKE EXPLORER WITH IMMERSIVE HERO & CURATED CARDS
- * ========================================================================= */
-function renderEbikeExplorerView() {
-  if (typeof document === 'undefined') return;
-  const main = document.getElementById('appMain');
-  if (!main) return;
-  cardTrackLoadController?.abort();
-  cardTrackLoadController = new AbortController();
-  const cardTrackSignal = cardTrackLoadController.signal;
-
-  // Filter routes using ScoringAndBattery
-  let routes = _ScoringAndBattery.filterRoutes(AppState.allRoutes, AppState.activeFilter);
-  if (AppState.activeFilter.showOnlyFavs) {
-    const favs = _StorageAndLog.getFavorites();
-    routes = routes.filter(r => favs.includes(r.id));
-  }
-
-  // Critique (3): curated set with load-more
-  const hasActiveFilter = AppState.activeFilter.mood !== 'alle' ||
-    AppState.activeFilter.bikeProfile !== 'alle' ||
-    AppState.activeFilter.difficulty !== 'alle' ||
-    AppState.activeFilter.search.trim() !== '' ||
-    AppState.activeFilter.showOnlyFavs;
-  const showAll = hasActiveFilter;
-  const visibleCount = showAll ? routes.length : Math.min(AppState.visibleCardCount, routes.length);
-  const visibleRoutes = routes.slice(0, visibleCount);
-  const hasMore = visibleCount < routes.length;
-
-  // Critique (2): Immersive hero with featured tour
-  const featured = pickFeaturedTour();
-  const featuredImg = featured && featured.gallery && featured.gallery.length > 0 ? _Security.safeExternalUrl(featured.gallery[0].url, 'gallery') : '';
-  const featuredScore = featured ? _ScoringAndBattery.computeScore(featured) : 0;
-
-  const html = `
-    <!-- Critique (2): Immersive editorial hero with featured-tour action -->
-    <section class="hero-immersive">
-      <div class="hero-image-layer">
-        ${featuredImg ? `<img src="${h(featuredImg)}" alt="${h(featured ? featured.name : '')}" class="hero-bg-img" loading="eager">` : ''}
-        <div class="hero-overlay"></div>
-      </div>
-      <div class="hero-content-layer">
-        <div class="hero-text-block">
-          <span class="hero-eyebrow">Weserbergland Trail Archiv</span>
-          <h1 class="hero-title">Entdecke ${AppState.allRoutes.length} E-Bike &amp; Trail Strecken</h1>
-          <p class="hero-subtitle">Von der schnellen Feierabendrunde am Klüt bis zur epischen Deister-Tagestour — dein persönliches Streckenbuch für Hameln und Umgebung.</p>
-        </div>
-        ${featured ? `
-        <div class="hero-featured-card">
-          <span class="hero-featured-label">Empfohlene Tour</span>
-          <h2 class="hero-featured-name">${h(featured.name)}</h2>
-          <div class="hero-featured-stats">
-            <span>${h(featured.distance_km)} km</span>
-            <span class="stat-sep">·</span>
-            <span>▲ ${h(featured.elevation_m)} hm</span>
-            <span class="stat-sep">·</span>
-            <span>${h(featured.duration || '2–3 h')}</span>
-            <span class="stat-sep">·</span>
-            <span>★ ${featuredScore}</span>
-          </div>
-          <a href="#/tour/${h(featured.id)}" class="hero-featured-btn">Tour öffnen →</a>
-        </div>
-        ` : ''}
-      </div>
-    </section>
-
-    <!-- Bike Profile Toggle -->
-    <div class="profile-switcher-wrap">
-      <div class="bike-profile-switcher" role="group" aria-label="Fahrrad-Profil Auswahl">
-        <button class="profile-tab-btn ${AppState.activeFilter.bikeProfile === 'alle' ? 'active' : ''}" data-profile="alle">
-          <span>Alle Strecken</span>
-        </button>
-        <button class="profile-tab-btn ${AppState.activeFilter.bikeProfile === 'mtb' ? 'active' : ''}" data-profile="mtb">
-          <span>E-MTB / Trail</span>
-        </button>
-        <button class="profile-tab-btn ${AppState.activeFilter.bikeProfile === 'ebike' ? 'active' : ''}" data-profile="ebike">
-          <span>E-Bike / Genuss</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- 4 Spontaneous Decision Cards -->
-    <div class="mood-cards-grid">
-      <div class="mood-decision-card ${AppState.activeFilter.mood === 'alle' ? 'active' : ''}" data-mood="alle">
-        <div>
-          <div class="mood-icon-wrap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg></div>
-          <h3 class="mood-title">Alle ${AppState.allRoutes.length} Touren</h3>
-          <p class="mood-desc">Das komplette Tourenarchiv vom Klütturm über den Süntel bis zum Deister.</p>
-        </div>
-        <span class="mood-badge">${AppState.allRoutes.length} Strecken</span>
-      </div>
-
-      <div class="mood-decision-card ${AppState.activeFilter.mood === 'feierabend' ? 'active' : ''}" data-mood="feierabend">
-        <div>
-          <div class="mood-icon-wrap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
-          <h3 class="mood-title">Spontan / Feierabend</h3>
-          <p class="mood-desc">Schneller 1,5–2 h Reset direkt ab Haustür. Aussicht, Klütturm & knackige Trails.</p>
-        </div>
-        <span class="mood-badge">Ab Zuhause · ca. 20 km</span>
-      </div>
-
-      <div class="mood-decision-card ${AppState.activeFilter.mood === 'halbtag' ? 'active' : ''}" data-mood="halbtag">
-        <div>
-          <div class="mood-icon-wrap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></div>
-          <h3 class="mood-title">Halbtagestour & Genuss</h3>
-          <p class="mood-desc">3–4 h Waldabenteuer, Felskanten auf dem Hohenstein und herrliche Panorama-Blicke.</p>
-        </div>
-        <span class="mood-badge">Mittlere Ausdauer · 30–50 km</span>
-      </div>
-
-      <div class="mood-decision-card ${AppState.activeFilter.mood === 'tagestour' ? 'active' : ''}" data-mood="tagestour">
-        <div>
-          <div class="mood-icon-wrap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3v3a2 2 0 01-2 2H3m18 0h-3a2 2 0 01-2-2V3m0 18v-3a2 2 0 012-2h3M3 16h3a2 2 0 012 2v3"/></svg></div>
-          <h3 class="mood-title">Tagestour & Wochenende</h3>
-          <p class="mood-desc">Epische Schleifen entlang der Weser und über den Ith-Höhenzug für den vollen Akku.</p>
-        </div>
-        <span class="mood-badge">Maximale Reichweite · > 55 km</span>
-      </div>
-    </div>
-
-    <!-- Toolbar: Counters, Search, and Sort -->
-    <section class="routes-toolbar">
-      <div class="toolbar-left">
-        <span class="routes-counter-title">${routes.length} ${routes.length === 1 ? 'Tour gefunden' : 'Touren gefunden'}</span>
-        <div class="filter-chip-group">
-          <button class="filter-chip ${AppState.activeFilter.difficulty === 'alle' ? 'active' : ''}" data-diff="alle">Alle</button>
-          <button class="filter-chip ${AppState.activeFilter.difficulty === 'leicht' ? 'active' : ''}" data-diff="leicht"><span class="diff-dot diff-easy"></span> Leicht</button>
-          <button class="filter-chip ${AppState.activeFilter.difficulty === 'mittel' ? 'active' : ''}" data-diff="mittel"><span class="diff-dot diff-mid"></span> Mittel</button>
-          <button class="filter-chip ${AppState.activeFilter.difficulty === 'sportlich' ? 'active' : ''}" data-diff="sportlich"><span class="diff-dot diff-hard"></span> Sportlich</button>
-        </div>
-      </div>
-      <div class="toolbar-right">
-        <div class="search-input-box">
-          <svg class="search-icon-svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clip-rule="evenodd"/></svg>
-          <input type="text" class="search-input" id="routeSearchInput" placeholder="Tour, Region, Highlight..." value="${h(AppState.activeFilter.search)}">
-        </div>
-        <select class="sort-select" id="routeSortSelect">
-          <option value="score_desc" ${AppState.activeFilter.sort === 'score_desc' ? 'selected' : ''}>Score (Höchste zuerst)</option>
-          <option value="dist_asc" ${AppState.activeFilter.sort === 'dist_asc' ? 'selected' : ''}>Distanz (Kürzeste zuerst)</option>
-          <option value="dist_desc" ${AppState.activeFilter.sort === 'dist_desc' ? 'selected' : ''}>Distanz (Längste zuerst)</option>
-          <option value="elev_desc" ${AppState.activeFilter.sort === 'elev_desc' ? 'selected' : ''}>Höhenmeter (Meiste zuerst)</option>
-        </select>
-      </div>
-    </section>
-
-    <!-- Route Cards Grid — Critique (3): curated first set -->
-    <section class="route-card-grid">
-      ${visibleRoutes.map(r => renderRouteCard(r)).join('')}
-    </section>
-
-    ${hasMore ? `
-    <div class="load-more-container">
-      <button class="btn-load-more" id="btnLoadMore">
-        ${routes.length - visibleCount} weitere Touren anzeigen
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
-      </button>
-    </div>
-    ` : ''}
-  `;
-
-  main.innerHTML = html;
-  attachExplorerEvents();
-
-  // Critique (4): lazy load track previews for visible cards
-  requestAnimationFrame(() => {
-    if (!cardTrackSignal.aborted) lazyLoadCardTracks(cardTrackSignal);
-  });
-}
-
-/**
- * Renders an individual route card for the explorer grid.
- * Critique (4): use real track/topography posters, robust image fallbacks.
- * Critique (5): reduce emoji-as-icon visual language.
- */
-function renderRouteCard(r) {
-  const score = _ScoringAndBattery.computeScore(r);
-  const isFav = _StorageAndLog.isFavorite(r.id);
-  const isComp = _StorageAndLog.isInCompare(r.id);
-
-  const firstImg = (r.gallery && r.gallery.length > 0) ? _Security.safeExternalUrl(r.gallery[0].url, 'gallery') : '';
-
-  return `
-    <article class="route-card">
-      <div class="card-media-wrapper">
-        ${firstImg ? `
-          <img src="${h(firstImg)}" class="card-img" alt="${h(r.name)}" loading="lazy">
-          <div class="card-track-fallback">
-            ${renderCardTrackSvg(r)}
-          </div>
-        ` : `
-          ${renderCardTrackSvg(r)}
-        `}
-        <span class="card-type-tag">${h(r.type || 'E-Bike Runde')}</span>
-        <span class="card-score-badge"><span class="score-star">★</span> ${score}</span>
-      </div>
-
-      <div class="card-content">
-        <span class="card-region-subtitle">${h(r.region || 'Hameln / Weserbergland')}</span>
-        <h3 class="card-title"><a href="#/tour/${h(r.id)}">${h(r.name)}</a></h3>
-        <p class="card-best-for">${h(r.best_for || r.surface || '')}</p>
-
-        <div class="card-kpi-row">
-          <div>
-            <span class="kpi-unit">DISTANZ</span>
-            <span class="kpi-value">${h(r.distance_km)} km</span>
-          </div>
-          <div>
-            <span class="kpi-unit">HÖHENMETER</span>
-            <span class="kpi-value">▲ ${h(r.elevation_m)} hm</span>
-          </div>
-          <div>
-            <span class="kpi-unit">DAUER</span>
-            <span class="kpi-value">${h(r.duration || '2 h')}</span>
-          </div>
-        </div>
-
-        <div class="card-actions-footer">
-          <a href="#/tour/${h(r.id)}" class="btn-card-explore">Tour öffnen →</a>
-          <button class="btn-card-icon ${isFav ? 'is-favorite' : ''}" data-fav-id="${h(r.id)}" title="${isFav ? 'Aus Favoriten entfernen' : 'Als Favorit speichern'}">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-          </button>
-          <button class="btn-card-icon ${isComp ? 'is-compare' : ''}" data-comp-id="${h(r.id)}" title="${isComp ? 'Aus Vergleich entfernen' : 'Zum Vergleich hinzufügen'}">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16"><path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"/><path fill-rule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm9.707 5.707a1 1 0 00-1.414-1.414L9 12.586l-1.293-1.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-          </button>
-        </div>
-      </div>
-    </article>
-  `;
-}
-
-/**
- * Attaches event listeners for explorer controls.
- */
-function attachExplorerEvents() {
-  if (typeof document === 'undefined') return;
-  document.querySelectorAll('.mood-decision-card').forEach(card => {
-    card.addEventListener('click', () => {
-      AppState.activeFilter.mood = card.getAttribute('data-mood');
-      AppState.visibleCardCount = 6; // reset on filter change
-      renderEbikeExplorerView();
-    });
-  });
-
-  document.querySelectorAll('.profile-tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      AppState.activeFilter.bikeProfile = btn.getAttribute('data-profile');
-      AppState.visibleCardCount = 6;
-      renderEbikeExplorerView();
-    });
-  });
-
-  document.querySelectorAll('.filter-chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-      AppState.activeFilter.difficulty = chip.getAttribute('data-diff');
-      AppState.visibleCardCount = 6;
-      renderEbikeExplorerView();
-    });
-  });
-
-  const searchInput = document.getElementById('routeSearchInput');
-  searchInput?.addEventListener('input', (e) => {
-    AppState.activeFilter.search = e.target.value;
-    renderEbikeExplorerView();
-    const replacement = document.getElementById('routeSearchInput');
-    if (replacement) {
-      replacement.focus({ preventScroll: true });
-      const cursor = replacement.value.length;
-      replacement.setSelectionRange(cursor, cursor);
-    }
-  });
-
-  const sortSelect = document.getElementById('routeSortSelect');
-  sortSelect?.addEventListener('change', (e) => {
-    AppState.activeFilter.sort = e.target.value;
-    renderEbikeExplorerView();
-  });
-
-  document.querySelectorAll('[data-fav-id]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _StorageAndLog.toggleFavorite(btn.getAttribute('data-fav-id'));
-      renderEbikeExplorerView();
-    });
-  });
-
-  document.querySelectorAll('[data-comp-id]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _StorageAndLog.toggleCompare(btn.getAttribute('data-comp-id'));
-      renderEbikeExplorerView();
-    });
-  });
-
-  document.querySelectorAll('.card-img').forEach(image => {
-    image.addEventListener('error', () => {
-      image.classList.add('image-load-failed');
-      image.nextElementSibling?.classList.add('is-visible');
-    }, { once: true });
-  });
-
-  // Critique (3): Load-more button
-  document.getElementById('btnLoadMore')?.addEventListener('click', () => {
-    AppState.visibleCardCount = AppState.allRoutes.length; // show all
-    renderEbikeExplorerView();
-  });
-}
-
-/* =========================================================================
- * VIEW 2: LARGE EDITORIAL TOUR MAGAZINE VIEW
- * Critique (6): map and elevation appear earlier; no huge empty left column.
- * Critique (1): no visible source/license/provider captions.
- * Critique (5): reduced emoji usage.
- * ========================================================================= */
-async function renderTourDetailView(routeId) {
-  if (typeof document === 'undefined') return;
-  const main = document.getElementById('appMain');
-  if (!main) return;
-
-  const route = AppState.allRoutes.find(r => r.id === routeId);
-  if (!route) {
-    renderUnknownRouteView();
-    return;
-  }
-
-  const score = _ScoringAndBattery.computeScore(route);
-  const isFav = _StorageAndLog.isFavorite(route.id);
-  const isComp = _StorageAndLog.isInCompare(route.id);
-
-  const html = `
-    <section class="tour-detail-magazine">
-      <a href="#/ebike" class="detail-nav-back">← Zurück zur Tourenübersicht</a>
-
-      <!-- Detail Hero Header -->
-      <header class="detail-hero-banner">
-        <div class="detail-meta-tags">
-          <span class="detail-tag primary">${h(route.type || 'E-Bike Tour')}</span>
-          <span class="detail-tag">${h(route.region || 'Hameln')}</span>
-          <span class="detail-tag amber">★ ${score} / 100</span>
-          <span class="detail-tag">${h(route.difficulty || 'mittel')}</span>
-          <span class="detail-tag">Start: ${h(route.start_mode || 'ab Haustür')}</span>
-        </div>
-
-        <h1 class="detail-title">${h(route.name)}</h1>
-        <p class="detail-best-for">${h(route.best_for || route.surface || '')}</p>
-
-        <!-- Action Toolbar right at top -->
-        <div class="detail-action-toolbar">
-          ${_Security.safeDataFile(route.gpx_file, 'gpx') ? `<a href="data/${h(_Security.safeDataFile(route.gpx_file, 'gpx'))}" download class="btn-toolbar-main" title="GPX Datei für Offline-Navigation herunterladen">
-            GPX herunterladen
-          </a>` : ''}
-          ${_Security.safeExternalUrl(route.navigation_link, 'navigation') ? `
-            <a href="${h(_Security.safeExternalUrl(route.navigation_link, 'navigation'))}" target="_blank" rel="noopener noreferrer" class="btn-toolbar-secondary" title="Google Maps Navigation ab Standort starten">
-              Navigation starten
-            </a>
-          ` : ''}
-          ${_Security.safeExternalUrl(route.komoot_link, 'komoot') ? `
-            <a href="${h(_Security.safeExternalUrl(route.komoot_link, 'komoot'))}" target="_blank" rel="noopener noreferrer" class="btn-toolbar-pill" title="In Komoot öffnen">
-              Komoot
-            </a>
-          ` : ''}
-          ${_Security.safeExternalUrl(route.planner_link, 'planner') ? `
-            <a href="${h(_Security.safeExternalUrl(route.planner_link, 'planner'))}" target="_blank" rel="noopener noreferrer" class="btn-toolbar-pill" title="Im BRouter Streckenplaner öffnen">
-              BRouter
-            </a>
-          ` : ''}
-          <button class="btn-toolbar-pill ${isFav ? 'is-favorite' : ''}" id="btnDetailFav" data-id="${h(route.id)}">
-            ★ ${isFav ? 'Gespeichert' : 'Favorit'}
-          </button>
-          <button class="btn-toolbar-pill ${isComp ? 'is-compare' : ''}" id="btnDetailComp" data-id="${h(route.id)}">
-            ${isComp ? 'Im Vergleich' : 'Vergleichen'}
-          </button>
-          <button class="btn-toolbar-pill" id="btnQuickLog" data-id="${h(route.id)}" data-name="${h(route.name)}">
-            Ins Fahrtenbuch
-          </button>
-        </div>
-      </header>
-
-      <!-- Critique (6): Map and Elevation appear FIRST, full width -->
-      <div class="detail-map-full">
-        <div class="section-box">
-          <h3 class="section-title">
-            <svg class="icon-section" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
-            Interaktive Streckenkarte <small class="map-point-count">(${h(route.track_points || '')} Punkte)</small>
-          </h3>
-          <div id="detailMapContainer" class="svg-map-wrapper">
-            <div class="map-loading">Strecke wird geladen...</div>
-          </div>
-          <p class="map-hint-text">Mausrad oder Gesten zum Zoomen · Ziehen zum Verschieben</p>
-        </div>
-
-        <div class="section-box">
-          <div id="detailProfileContainer"></div>
-        </div>
-      </div>
-
-      <!-- Critique (6): After map, 2-column grid for sidebar content (no empty left col) -->
-      <div class="detail-content-grid">
-        <!-- Gallery — Critique (1): no visible source captions -->
-        <div class="detail-gallery-col">
-          <section class="gallery-showcase-box" id="galleryOrPosterContainer">
-            <!-- Rendered by JS below -->
-          </section>
-
-          <!-- Route Specifications -->
-          <div class="section-box">
-            <h3 class="section-title">
-              <svg class="icon-section" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-              Strecken- & Fahrtdetails
-            </h3>
-            <div class="route-spec-list">
-              <div><strong>Fahrrad-Profil:</strong> ${h(route.bike_profile || 'MTB / E-MTB')} (${h(route.ride_style || 'mtb')})</div>
-              <div><strong>Empfohlene Saison:</strong> ${h(route.season || 'ganzjährig')}</div>
-              <div><strong>Untergrund-Mix:</strong> ${h(route.surface || 'Asphalt, Schotter, Waldwege')}</div>
-              <div><strong>Verkehrsbelastung:</strong> ${h(route.traffic_profile || 'gering / waldwege')}</div>
-              ${route.packing_hint ? `<div><strong>Packliste / Tipp:</strong> ${h(route.packing_hint)}</div>` : ''}
-              ${route.risk_notes && route.risk_notes.length > 0 ? `
-                <div class="route-risk-notes">
-                  <strong>Strecken-Hinweise:</strong>
-                  <ul>
-                    ${route.risk_notes.map(rn => `<li>${h(rn)}</li>`).join('')}
-                  </ul>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-        </div>
-
-        <!-- Right Column: Highlights, Scoring, Battery -->
-        <div class="detail-sidebar-section">
-          <!-- Highlights -->
-          ${route.highlights && route.highlights.length > 0 ? `
-            <div class="section-box">
-              <h3 class="section-title">
-                <svg class="icon-section" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-                Highlights & Höhepunkte
-              </h3>
-              <ul class="highlights-list">
-                ${route.highlights.map(highlight => `
-                  <li class="highlight-item"><span class="hi-bullet">✦</span> <span>${h(highlight)}</span></li>
-                `).join('')}
-              </ul>
-            </div>
-          ` : ''}
-
-          <!-- Domse Score Breakdown -->
-          ${_ScoringAndBattery.renderScoreBreakdown(route)}
-
-          <!-- Battery Calculator -->
-          ${_ScoringAndBattery.renderBatteryCalculator(route)}
-
-          <!-- Weather Section -->
-          <div class="weather-advisory-box">
-            <svg class="icon-section" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/></svg>
-            <div>
-              <strong class="weather-title">Wetterdaten & Streckenzustand</strong>
-              <span>Live-Wetterwerte sind offline nicht verfügbar. Prüfe vor Fahrtantritt die aktuelle regionale Wettervorhersage für Hameln & Weserbergland.</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  `;
-
-  main.innerHTML = html;
-
-  document.getElementById('btnDetailFav')?.addEventListener('click', () => {
-    _StorageAndLog.toggleFavorite(route.id);
-    renderTourDetailView(route.id);
-  });
-
-  document.getElementById('btnDetailComp')?.addEventListener('click', () => {
-    _StorageAndLog.toggleCompare(route.id);
-    renderTourDetailView(route.id);
-  });
-
-  document.getElementById('btnQuickLog')?.addEventListener('click', () => {
-    window.location.hash = '#/sport';
-    setTimeout(() => {
-      const select = document.getElementById('logRouteSelect');
-      if (select) select.value = route.id;
-      window.scrollTo({ top: document.getElementById('logFormSection')?.offsetTop - 80 || 0, behavior: 'smooth' });
-    }, 150);
-  });
-
-  // Load and render GeoJSON Track Map & Gallery/Topo Poster
-  const safeTrack = _Security.safeDataFile(route.track_geojson_file || `tracks/${h(route.id)}.geojson`, 'track');
-  const geoJson = safeTrack ? await _SvgMapEngine.fetchTrack(safeTrack) : null;
-
-  // Critique (1): Gallery without source/license captions
-  const galleryContainer = document.getElementById('galleryOrPosterContainer');
-  if (galleryContainer) {
-    const safeGallery = (route.gallery || [])
-      .map(image => ({
-        ...image,
-        safeUrl: _Security.safeExternalUrl(image.url, 'gallery'),
-        safeLicenseUrl: _Security.safeExternalUrl(image.license_url, 'license'),
-        safeCommonsUrl: _Security.safeExternalUrl(image.commons_url, 'commons')
-      }))
-      .filter(image => image.safeUrl && image.safeLicenseUrl && image.safeCommonsUrl && image.artist && image.license);
-    if (safeGallery.length > 0) {
-      galleryContainer.innerHTML = `
-        <div class="gallery-grid">
-          ${safeGallery.map((img, index) => `
-            <article class="gallery-card">
-              <button class="gallery-item gallery-open" type="button" data-gallery-index="${index}" aria-label="${h(img.title || route.name)} groß ansehen">
-                <img src="${h(img.safeUrl)}" class="gallery-img" alt="${h(img.title || route.name)}" loading="lazy">
-                <span class="gallery-caption">
-                  <span>${h(img.title || route.name)}</span>
-                  <span class="gallery-open-hint" aria-hidden="true">Vergrößern</span>
-                </span>
-              </button>
-              <p class="gallery-attribution">Foto: ${h(img.artist)} · <a href="${h(img.safeLicenseUrl)}" target="_blank" rel="noopener noreferrer">${h(img.license)}</a> · <a href="${h(img.safeCommonsUrl)}" target="_blank" rel="noopener noreferrer">Commons</a></p>
-            </article>
-          `).join('')}
-        </div>
-      `;
-      galleryContainer.querySelectorAll('.gallery-img').forEach(image => {
-        image.addEventListener('error', () => image.closest('.gallery-card')?.remove(), { once: true });
-      });
-      galleryContainer.querySelectorAll('[data-gallery-index]').forEach(button => {
-        button.addEventListener('click', () => openImageViewer(safeGallery, Number(button.dataset.galleryIndex), button));
-      });
-    } else {
-      _SvgMapEngine.renderTopoPoster(galleryContainer, geoJson, route);
+      if (e.name !== 'AbortError') toast(`Link zur Tour: ${url}`);
     }
   }
 
-  const mapContainer = document.getElementById('detailMapContainer');
-  const profileContainer = document.getElementById('detailProfileContainer');
-
-  if (mapContainer && profileContainer && geoJson) {
-    _SvgMapEngine.renderTrackMap(mapContainer, geoJson, route);
-    _SvgMapEngine.renderElevationProfile(profileContainer, geoJson, route);
+  function facts(r) {
+    const item = (term, value, id) => h('div', null, h('dt', null, term), h('dd', id ? { id } : null, value));
+    return h('dl', { class: 'facts' },
+      item('Länge', kmText(r)), item('Anstieg', `${number(r.up)} hm`),
+      item('Fahrzeit', timeText(r), 'factTime'), item('Höchster Punkt', `${number(r.top)} m`));
   }
-}
 
-/* =========================================================================
- * VIEW 3: SPORT & RIDE LOG (FAHRTENBUCH) VIEW (Rule 6 & 11)
- * ========================================================================= */
-function renderSportAndLogView() {
-  if (typeof document === 'undefined') return;
-  const main = document.getElementById('appMain');
-  if (!main) return;
-
-  const logEntries = _StorageAndLog.getRideLog();
-  const totalRides = logEntries.length;
-  const totalKm = logEntries.reduce((acc, it) => {
-    const r = AppState.allRoutes.find(x => x.id === it.routeId);
-    return acc + (r ? r.distance_km : 20);
-  }, 0);
-  const totalDuration = logEntries.reduce((acc, it) => acc + (Number(it.durationMinutes) || 0), 0);
-  const avgDurationHours = totalRides > 0 ? (totalDuration / totalRides / 60).toFixed(1) : '0';
-
-  const html = `
-    <section class="sport-archive-header">
-      <h1 class="detail-title">Persönliches E-Bike Fahrtenbuch & Statistik</h1>
-      <p class="detail-best-for">Dokumentiere deine gefahrenen Runden, verfolge deinen realen Akkuverbrauch und bewahre deine Trail-Eindrücke lokal im Browser.</p>
-
-      <!-- Statistics KPI Bar -->
-      <div class="card-kpi-row sport-kpi-row">
-        <div>
-          <span class="kpi-unit">ABGESCHLOSSENE TOUREN</span>
-          <span class="kpi-value kpi-rides">${totalRides}</span>
-        </div>
-        <div>
-          <span class="kpi-unit">GESAMTDISTANZ</span>
-          <span class="kpi-value kpi-distance">${totalKm.toFixed(1)} km</span>
-        </div>
-        <div>
-          <span class="kpi-unit">GESAMTZEIT IM SATTEL</span>
-          <span class="kpi-value kpi-duration">${Math.round(totalDuration / 60)} h ${totalDuration % 60} min</span>
-        </div>
-        <div>
-          <span class="kpi-unit">DURCHSCHNITT PRO FAHRT</span>
-          <span class="kpi-value kpi-average">${avgDurationHours} h</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2-Column Layout: Form & History List -->
-    <section class="log-grid-layout">
-      <!-- Left: New Ride Log Form -->
-      <div class="log-form-box" id="logFormSection">
-        <h3 class="section-title">
-          <svg class="icon-section" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-          Neue Fahrt eintragen
-        </h3>
-        <form id="formAddRideLog" class="log-entry-form">
-          <div class="form-group">
-            <label class="form-label">Datum der Fahrt</label>
-            <input type="date" class="form-input" id="logDate" value="${new Date().toISOString().split('T')[0]}" required>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label">Gefahrene Strecke auswählen</label>
-            <select class="form-select" id="logRouteSelect">
-              ${AppState.allRoutes.map(r => `<option value="${h(r.id)}">${h(r.name)} (${h(r.distance_km)} km)</option>`).join('')}
-            </select>
-          </div>
-
-          <div class="form-two-columns">
-            <div class="form-group">
-              <label class="form-label">Gefahrene Zeit (min)</label>
-              <input type="number" class="form-input" id="logDuration" placeholder="z.B. 105" value="95" min="1" required>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Akku verbraucht (%)</label>
-              <input type="number" class="form-input" id="logBattery" placeholder="z.B. 28" value="25" min="1" max="100" required>
-            </div>
-          </div>
-
-          <div class="form-two-columns">
-            <div class="form-group">
-              <label class="form-label">Wetterkonditionen</label>
-              <input type="text" class="form-input" id="logWeather" placeholder="z.B. Sonnenschein, 20°C" value="Heiter & angenehm">
-            </div>
-            <div class="form-group">
-              <label class="form-label">Bewertung (1–5 Sterne)</label>
-              <select class="form-select" id="logRating">
-                <option value="5">★★★★★ Episch</option>
-                <option value="4">★★★★☆ Sehr gut</option>
-                <option value="3">★★★☆☆ Gut</option>
-                <option value="2">★★☆☆☆ Mäßig</option>
-                <option value="1">★☆☆☆☆ Schwer / Nass</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label">Persönliche Notiz & Trail-Zustand</label>
-            <textarea class="form-textarea" id="logNotes" rows="3" placeholder="Zustand der Waldwege, Wurzeln trocken, tolle Sicht am Klütturm..."></textarea>
-          </div>
-
-          <button type="submit" class="btn-submit-log log-submit">Eintrag speichern</button>
-        </form>
-      </div>
-
-      <!-- Right: Logbook History Table / Cards -->
-      <div class="log-history-column">
-        <div class="log-history-header">
-          <h3 class="section-title log-history-title">Bisherige Fahrten (${logEntries.length})</h3>
-          <div class="log-import-export">
-            <button class="btn-toolbar-pill" id="btnExportLog" title="Logbuch als JSON Backup sichern">Export</button>
-            <label class="btn-toolbar-pill import-label" title="JSON Backup importieren">
-              Import
-              <input type="file" id="fileImportLog" accept=".json" class="visually-hidden-file">
-            </label>
-          </div>
-        </div>
-
-        ${logEntries.length === 0 ? `
-          <div class="section-box log-empty-state">
-            Noch keine Fahrten im Logbuch eingetragen. Starte jetzt und dokumentiere deine E-Bike Touren!
-          </div>
-        ` : `
-          <div class="logbook-entries-list">
-            ${logEntries.map(entry => `
-              <article class="log-entry-card">
-                <div class="log-entry-info">
-                  <h4 class="log-entry-route"><a href="#/tour/${h(entry.routeId)}">${h(entry.routeName)}</a></h4>
-                  <div class="log-entry-date">${h(entry.date)} · Bewertung: ${'★'.repeat(entry.rating || 5)}</div>
-                  <div class="log-entry-stats">
-                    <span>${h(entry.durationMinutes)} min</span>
-                    <span>${h(entry.batteryUsedPercent)}% Akku</span>
-                    <span>${h(entry.weather || 'Trocken')}</span>
-                  </div>
-                  ${entry.notes ? `<p class="log-entry-notes">„${h(entry.notes)}“</p>` : ''}
-                </div>
-                <button class="btn-delete-log" data-delete-log="${h(entry.id)}" title="Eintrag löschen">✕</button>
-              </article>
-            `).join('')}
-          </div>
-        `}
-      </div>
-    </section>
-  `;
-
-  main.innerHTML = html;
-
-  document.getElementById('formAddRideLog')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const routeId = document.getElementById('logRouteSelect')?.value || 'kluet-feierabendrunde';
-    const routeObj = AppState.allRoutes.find(r => r.id === routeId);
-
-    _StorageAndLog.addRideLogEntry({
-      date: document.getElementById('logDate')?.value,
-      routeId: routeId,
-      routeName: routeObj ? routeObj.name : routeId,
-      durationMinutes: document.getElementById('logDuration')?.value,
-      batteryUsedPercent: document.getElementById('logBattery')?.value,
-      weather: document.getElementById('logWeather')?.value,
-      rating: document.getElementById('logRating')?.value,
-      notes: document.getElementById('logNotes')?.value
+  function batteryPanel(r) {
+    const result = h('p', { class: 'battery-result', role: 'status' });
+    const bar = h('meter', { min: '0', max: '100', 'aria-hidden': 'true' });
+    const select = (name, label, options) => h('label', null, label,
+      h('select', { name }, options.map(([value, text]) => h('option', { value: String(value), selected: String(state.bike[name]) === String(value) }, text))));
+    const weight = h('input', { type: 'number', name: 'weight', min: '40', max: '160', step: '1', inputmode: 'numeric', value: String(state.bike.weight) });
+    const update = () => {
+      const use = C.batteryUse(r, state.bike);
+      bar.value = Math.min(100, use.percent);
+      bar.className = use.fits ? '' : 'is-tight';
+      const verdict = use.percent > 100
+        ? 'Das reicht nicht. Eine niedrigere Stufe wählen oder unterwegs laden.'
+        : use.fits ? `Am Ziel bleiben etwa ${100 - use.percent} %.` : 'Das wird knapp, es bleibt kaum Reserve.';
+      result.replaceChildren(h('b', null, `rund ${use.percent} %`), ` des Akkus (${number(use.wh)} Wh). ${verdict}`);
+      const time = $('#factTime');
+      if (time) time.textContent = timeText(r);
+    };
+    const box = h('form', { class: 'panel battery', onsubmit: (e) => e.preventDefault() },
+      h('h2', null, 'Reicht der Akku?'), result, bar,
+      h('div', { class: 'battery-fields' },
+        select('mode', 'Unterstützung', Object.entries(C.MODES).map(([k, m]) => [k, m.label])),
+        select('battery', 'Akku', C.BATTERIES.map((b) => [b, `${b} Wh`])),
+        h('label', null, 'Fahrer und Gepäck, kg', weight)),
+      h('p', { class: 'small' }, 'Schätzung aus Strecke, Anstieg, Untergrund und Gewicht. Wind, Kälte und Reifendruck verändern den Verbrauch, bei Frost sind 10 bis 20 % mehr üblich.'));
+    box.addEventListener('change', (e) => {
+      setBike({ [e.target.name]: e.target.value });
+      weight.value = String(state.bike.weight);
+      update();
     });
+    update();
+    return box;
+  }
 
-    renderSportAndLogView();
-  });
-
-  document.querySelectorAll('[data-delete-log]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (confirm('Diesen Logbuch-Eintrag wirklich löschen?')) {
-        _StorageAndLog.deleteRideLogEntry(btn.getAttribute('data-delete-log'));
-        renderSportAndLogView();
-      }
+  function loadForecast(r) {
+    const [lon, lat] = r.line[0].map((v) => Math.round(v * 20) / 20);
+    const key = `${lat},${lon}`;
+    const cached = forecasts.get(key);
+    if (cached && Date.now() - cached.at < 1800000) return cached.data;
+    const url = new URL('https://api.open-meteo.com/v1/forecast');
+    url.search = new URLSearchParams({
+      latitude: lat, longitude: lon, timezone: 'Europe/Berlin', past_days: 2, forecast_days: 5,
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunset'
     });
-  });
+    const data = getJson(url.href, { referrerPolicy: 'no-referrer' }).then((d) => d.daily.time.map((date, i) => ({
+      date, code: d.daily.weather_code[i], max: d.daily.temperature_2m_max[i], min: d.daily.temperature_2m_min[i],
+      rain: d.daily.precipitation_sum[i] || 0, chance: d.daily.precipitation_probability_max[i] || 0,
+      wind: d.daily.wind_speed_10m_max[i], sunset: d.daily.sunset[i]
+    })));
+    forecasts.set(key, { at: Date.now(), data });
+    data.catch(() => forecasts.delete(key));
+    return data;
+  }
 
-  document.getElementById('btnExportLog')?.addEventListener('click', () => {
-    _StorageAndLog.exportLogJson();
-  });
+  function weatherPanel(r) {
+    const body = h('div', { class: 'weather-body' }, h('p', { class: 'small' }, 'Vorhersage wird geladen …'));
+    const load = () => loadForecast(r).then((days) => {
+      const now = today();
+      const next = days.filter((d) => d.date >= now).slice(0, 5);
+      const past = days.filter((d) => d.date < now).reduce((s, d) => s + d.rain, 0);
+      if (!next.length) throw new Error('Keine Vorhersage');
+      const latestStart = (d) => new Date(new Date(d.sunset) - C.rideMinutes(r, state.bike.mode) * 1.3 * 60000);
+      // Today only counts while the tour can still be finished in daylight.
+      const possible = next.filter((d) => d.date !== now || latestStart(d) > new Date());
+      const best = (possible.length ? possible : next).reduce((a, b) => (C.weatherPenalty(b) < C.weatherPenalty(a) ? b : a));
+      const sunset = new Date(best.sunset);
+      const latest = latestStart(best);
+      const clock = (d) => d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      const name = (d) => (d.date === now ? 'Heute' : dateText(d.date, { weekday: 'long' }));
+      const loose = r.surface.f + r.surface.n;
+      fill(body,
+        h('p', null, h('b', null, `${name(best)} passt am besten.`),
+          ` Sonnenuntergang ist um ${clock(sunset)} Uhr. Mit Pausen solltest du bis ${clock(latest)} Uhr starten, um im Hellen anzukommen.`),
+        h('ol', { class: 'days' }, next.map((d) => h('li', { class: d === best ? 'is-best' : null },
+          h('b', null, d.date === now ? 'Heute' : dateText(d.date, { weekday: 'short' })),
+          h('span', null, C.weatherLabel(d.code)),
+          h('span', null, `${Math.round(d.min)} bis ${Math.round(d.max)} °C`),
+          h('span', null, `${number(d.rain, d.rain && d.rain < 10 ? 1 : 0)} mm`),
+          h('span', null, `Wind ${Math.round(d.wind)} km/h`)))),
+        past >= 5 && loose >= 25 && h('p', { class: 'hint' }, `In den letzten zwei Tagen fielen ${number(past)} mm Niederschlag. Wald- und Naturwege können aufgeweicht sein.`),
+        h('p', { class: 'small' }, `Vorhersage für den Startort ${r.start}, `, h('a', { href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Open-Meteo'), '.'));
+    }).catch(() => body.replaceChildren(
+      h('p', null, 'Die Vorhersage ist gerade nicht erreichbar.'),
+      h('button', { class: 'button', type: 'button', onclick: load }, 'Erneut laden')));
+    load();
+    return h('section', { class: 'panel weather' }, h('h2', null, 'Wann fahren?'), body);
+  }
 
-  document.getElementById('fileImportLog')?.addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 1024 * 1024) {
-      alert('Die Importdatei ist zu groß (maximal 1 MiB).');
-      e.target.value = '';
+  function surfacePanel(r) {
+    const loose = r.surface.f + r.surface.n;
+    const notes = [];
+    if (r.rough) notes.push(`Rund ${number(r.rough)} m führen über grobe Wege. Dort langsam fahren oder schieben.`);
+    if (r.roads.haupt >= 3) notes.push(`${r.roads.haupt} % verlaufen auf oder an größeren Straßen.`);
+    if (r.note) notes.push(r.note);
+    if (r.signed) notes.push('Die Runde folgt weitgehend einer ausgeschilderten Radroute.');
+    const list = (labels, values, prefix) => h('ul', { class: 'shares' }, Object.keys(labels).filter((k) => values[k]).map((k) =>
+      h('li', null, prefix && h('i', { class: `swatch surface-${k}` }), h('span', null, labels[k]), h('b', null, `${values[k]} %`))));
+    return h('section', { class: 'panel' }, h('h2', null, 'Wege und Untergrund'),
+      h('p', null, loose >= 50 ? 'Überwiegend unbefestigt, breite Reifen sind von Vorteil.' : loose >= 15 ? 'Meist befestigt, dazu feste Wald- und Feldwege.' : 'Fast durchgehend befestigt, auch für schmale Reifen geeignet.'),
+      list(C.SURFACES, r.surface, true), h('h3', null, 'Wegarten'), list(C.ROADS, r.roads, false),
+      notes.map((n) => h('p', { class: 'hint' }, n)));
+  }
+
+  function stopsSection(r, stops, onFocus) {
+    const withPhoto = stops.map((s) => s.poi).filter((p) => p.photo);
+    return h('section', { class: 'stops' }, h('h2', null, 'Unterwegs'),
+      h('ol', null, stops.map((s, i) => h('li', null,
+        h('span', { class: 'stop-km' }, h('b', null, String(i + 1)), `km ${number(s.km, 1)}`),
+        h('div', { class: 'stop-text' }, h('h3', null, s.poi.name), h('p', null, s.poi.text),
+          h('button', { class: 'link-button', type: 'button', onclick: () => onFocus(s.poi), 'aria-label': `${s.poi.name} auf der Karte zeigen` }, 'Auf der Karte zeigen')),
+        s.poi.photo && h('button', { class: 'stop-photo', type: 'button', 'aria-label': `Foto ${s.poi.name} vergrößern`, onclick: () => openPhotos(withPhoto, s.poi) },
+          h('img', { src: image(s.poi, true), alt: '', width: '200', height: '150', loading: 'lazy', decoding: 'async' }))))));
+  }
+
+  async function renderTour(id) {
+    const page = $('#viewPage');
+    const r = state.byId.get(id);
+    if (!r) {
+      page.replaceChildren(h('section', { class: 'page narrow' }, h('h1', null, 'Tour nicht gefunden'),
+        h('p', null, 'Diese Tour gibt es nicht oder der Link ist unvollständig.'), h('a', { class: 'button button-primary', href: '#/ebike' }, 'Alle Touren ansehen')));
       return;
     }
-    const reader = new FileReader();
-    let finished = false;
-    const cleanup = () => {
-      if (finished) return false;
-      finished = true;
-      e.target.value = '';
-      reader.onload = reader.onerror = reader.onabort = null;
-      return true;
-    };
-    reader.onload = (evt) => {
-      let imported = false;
+    document.title = `${r.name}, ${kmText(r)} – domse.dev`;
+    const cover = state.pois.get(r.cover);
+    const stops = r.stops.map((s) => ({ poi: state.pois.get(s[0]), km: s[1] }));
+    const photosHere = [...new Set([cover, ...stops.map((s) => s.poi)])].filter((p) => p.photo);
+    const gpx = h('button', { class: 'button button-primary', type: 'button' }, icon(ICONS.download), 'GPX laden');
+    gpx.addEventListener('click', async () => {
+      try { saveFile(`${r.id}.gpx`, 'application/gpx+xml', C.buildGpx(r, await loadTrack(r.id), state.pois)); toast('GPX-Datei gespeichert.'); }
+      catch (_) { toast('Die Strecke konnte nicht geladen werden. Bitte noch einmal versuchen.'); }
+    });
+    const out = (href, title, text) => h('li', null, h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, title), h('span', null, text));
+    const mapBox = h('div', { class: 'map tour-map', role: 'region', 'aria-label': `Karte der Tour ${r.name}` });
+    const mapWrap = h('div', { class: 'map-wrap' }, mapBox);
+    const profileBox = h('div', { class: 'profile' });
+    let map = null;
+    let profile = null;
+
+    fill(page, h('article', { class: 'page tour' },
+      h('a', { class: 'back', href: state.lastList || '#/ebike' }, icon(ICONS.back), 'Alle Touren'),
+      h('header', { class: 'tour-head' },
+        h('div', null,
+          h('p', { class: 'where' }, `${r.region}, Start und Ziel: ${r.start}`),
+          h('h1', { tabindex: '-1' }, r.name),
+          h('p', { class: 'lead' }, r.text),
+          facts(r),
+          h('div', { class: 'actions' }, gpx, saveButton(r), compareButton(r),
+            h('button', { class: 'button', type: 'button', onclick: () => share(r) }, icon(ICONS.share), 'Teilen')),
+          h('details', { class: 'navigate' }, h('summary', null, icon(ICONS.navigate), 'Navigation starten'),
+            h('ul', null,
+              out(C.startUrl(r), `Zum Startpunkt ${r.start}`, 'Anfahrt in Google Maps'),
+              out(C.googleMapsUrl(r), 'Tour in Google Maps', 'Folgt den Wegpunkten, wählt dazwischen aber eigene Wege'),
+              out(C.brouterUrl(r), 'Tour in BRouter-Web', 'Zum Anpassen der Strecke'),
+              h('li', null, h('span', null, 'Für exakte Führung die GPX-Datei in Komoot, OsmAnd, Bosch Flow oder das Navigationsgerät laden.'))))),
+        cover.photo && h('figure', { class: 'cover' },
+          h('button', { type: 'button', 'aria-label': `Foto ${cover.name} vergrößern`, onclick: () => openPhotos(photosHere, cover) },
+            h('img', { src: image(cover), alt: cover.name, width: '1000', height: '750', decoding: 'async' })),
+          h('figcaption', null, credit(cover)))),
+      h('section', { class: 'route-panel', 'aria-label': 'Karte und Höhenprofil' }, mapWrap, profileBox),
+      h('div', { class: 'tour-body' },
+        h('div', { class: 'tour-column' },
+          stopsSection(r, stops, (poi) => { if (map) { mapWrap.scrollIntoView({ block: 'center' }); map.focus(poi); } }),
+          h('p', { class: 'log-hint' }, 'Schon gefahren? ', h('a', { href: `#/fahrtenbuch?tour=${r.id}` }, 'Ins Fahrtenbuch eintragen')),
+          surfacePanel(r)),
+        h('div', { class: 'tour-column' }, batteryPanel(r), weatherPanel(r))),
+      h('section', { class: 'nearby' }, h('h2', null, 'Touren in der Nähe'), h('ol', { class: 'tour-list' }, C.nearby(state.routes, r).map(tourRow))),
+      photosHere.length > 1 && h('details', { class: 'credits' }, h('summary', null, 'Bildnachweise'),
+        h('ul', null, photosHere.map((p) => h('li', null, credit(p)))))));
+
+    let alive = true;
+    state.cleanup = () => { alive = false; map?.destroy(); profile?.destroy(); };
+    state.closeFull = () => map?.closeFull();
+    const load = async () => {
+      profileBox.replaceChildren(h('p', { class: 'small' }, 'Strecke wird geladen …'));
       try {
-        imported = _StorageAndLog.importLogJson(evt.target.result);
+        const track = await loadTrack(r.id);
+        if (!alive) return;
+        map = EbikeMap.tour(mapBox, mapWrap, r, track, stops, toast);
+        profile = EbikeProfile.interactive(profileBox, r, track, stops, (p) => map.mark(p));
+        page.dataset.track = 'ready';
       } catch (_) {
-        imported = false;
-      } finally {
-        if (!cleanup()) return;
-      }
-      if (imported) {
-        alert('Logbuch fehlerfrei importiert!');
-        renderSportAndLogView();
-      } else {
-        alert('Fehler beim Importieren der JSON-Datei.');
+        if (!alive) return;
+        profileBox.replaceChildren(h('p', null, 'Karte und Höhenprofil konnten nicht geladen werden.'),
+          h('button', { class: 'button', type: 'button', onclick: load }, 'Erneut laden'));
       }
     };
-    reader.onerror = () => {
-      if (cleanup()) alert('Die Importdatei konnte nicht gelesen werden.');
-    };
-    reader.onabort = () => {
-      if (cleanup()) alert('Das Lesen der Importdatei wurde abgebrochen.');
-    };
-    try {
-      reader.readAsText(file);
-    } catch (_) {
-      if (cleanup()) alert('Die Importdatei konnte nicht gelesen werden.');
-    }
-  });
-}
-
-/* =========================================================================
- * VIEW 4: TOUR COMPARISON MODAL (Rule 6)
- * ========================================================================= */
-function openCompareModal() {
-  if (typeof document === 'undefined') return;
-  const overlay = document.getElementById('compareModalOverlay');
-  const container = document.getElementById('compareContentContainer');
-  if (!overlay || !container) return;
-
-  const compareIds = _StorageAndLog.getCompareList();
-  const routesToCompare = AppState.allRoutes.filter(r => compareIds.includes(r.id));
-
-  if (routesToCompare.length === 0) {
-    container.innerHTML = `
-      <div class="compare-empty-state">
-        <p class="compare-empty-title">Du hast noch keine Touren zum Vergleich ausgewählt.</p>
-        <p class="compare-empty-help">Klicke bei einer Tour auf das Vergleich-Symbol um sie in den Direktvergleich zu legen.</p>
-      </div>
-    `;
-  } else {
-    container.innerHTML = `
-      <div class="compare-clear-row">
-        <button class="btn-toolbar-pill" id="btnClearCompareBtn">Vergleichsliste leeren</button>
-      </div>
-      <div class="compare-grid-table">
-        ${routesToCompare.map(r => {
-          const score = _ScoringAndBattery.computeScore(r);
-          return `
-            <div class="compare-col">
-              <div>
-                <span class="card-region-subtitle">${h(r.region)}</span>
-                <h4 class="compare-route-title"><a href="#/tour/${h(r.id)}">${h(r.name)}</a></h4>
-                <span class="score-badge-large compare-score">★ ${score} Pkt.</span>
-              </div>
-
-              <div class="compare-stats">
-                <div><strong>Distanz:</strong> ${h(r.distance_km)} km</div>
-                <div><strong>Höhenmeter:</strong> ▲ ${h(r.elevation_m)} hm</div>
-                <div><strong>Dauer:</strong> ${h(r.duration || 'ca. 2 h')}</div>
-                <div><strong>Schwierigkeit:</strong> ${h(r.difficulty)}</div>
-                <div><strong>Akku-Modell:</strong> ca. ${h(r.battery_model?.emtb || 45)}% (eMTB Modus)</div>
-                <div><strong>Ruhe/Verkehr:</strong> ${h(r.scores?.low_traffic || 80)} Pkt.</div>
-                <div><strong>Natur/Schönheit:</strong> ${h(r.scores?.scenery || 80)} Pkt.</div>
-                <div><strong>Trail-Anteil:</strong> ${h(r.scores?.trail || 70)} Pkt.</div>
-                <div><strong>Aussichtspunkte:</strong> ${h(r.scores?.viewpoints || 80)} Pkt.</div>
-                <div><strong>Untergrund:</strong> <small>${h(r.surface)}</small></div>
-              </div>
-
-              <div class="compare-actions">
-                <a href="#/tour/${h(r.id)}" class="btn-card-explore compare-open">Öffnen →</a>
-                <button class="btn-card-icon" data-rm-compare="${h(r.id)}" title="Aus Vergleich entfernen">✕</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-
-    document.getElementById('btnClearCompareBtn')?.addEventListener('click', () => {
-      _StorageAndLog.clearCompare();
-      openCompareModal();
-    });
-
-    document.querySelectorAll('[data-rm-compare]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        _StorageAndLog.toggleCompare(btn.getAttribute('data-rm-compare'));
-        openCompareModal();
-      });
-    });
-
-    document.querySelectorAll('.compare-open').forEach(link => {
-      link.addEventListener('click', closeCompareModal);
-    });
+    await load();
   }
 
-  overlay.classList.add('open');
-  document.body.classList.add('modal-open');
-}
+  /* ---------- comparison ---------- */
 
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { AppState, loadRoutesData, renderCardTrackSvg, renderEbikeExplorerView, renderTourDetailView, renderSportAndLogView };
-}
+  function renderCompare() {
+    document.title = `Vergleich – ${TITLE}`;
+    const page = $('#viewPage');
+    const list = Store.getCompareList().map((id) => state.byId.get(id)).filter(Boolean);
+    const options = state.routes.filter((r) => !list.includes(r)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    const add = h('select', { id: 'compareAdd' }, h('option', { value: '' }, 'Tour auswählen'),
+      options.map((r) => h('option', { value: r.id }, `${r.name} (${kmText(r)})`)));
+    add.addEventListener('change', () => { if (add.value) { Store.toggleCompare(add.value); renderCompare(); $('#compareAdd')?.focus(); } });
+    const rows = [
+      ['Höhenprofil', (r) => EbikeProfile.mini(r.prof)], ['Länge', kmText, (r) => r.km], ['Anstieg', (r) => `${number(r.up)} hm`, (r) => r.up],
+      ['Fahrzeit', timeText, (r) => C.rideMinutes(r)], ['Akku', (r) => `rund ${C.batteryUse(r, state.bike).percent} %`, (r) => C.energyWh(r, state.bike)],
+      ['Höchster Punkt', (r) => `${number(r.top)} m`], ['Unbefestigt', (r) => `${r.surface.f + r.surface.n} %`], ['Hauptstraße', (r) => `${r.roads.haupt} %`],
+      ['Start', (r) => r.start], ['Ziele', (r) => r.stops.slice(1, 5).map((s) => state.pois.get(s[0]).name).join(', ')]
+    ];
+    const extreme = (get, r) => {
+      if (!get || list.length < 2) return null;
+      const values = list.map(get);
+      return get(r) === Math.min(...values) && Math.min(...values) < Math.max(...values) ? 'is-low' : null;
+    };
+    page.replaceChildren(h('section', { class: 'page' }, h('h1', { tabindex: '-1' }, 'Touren vergleichen'),
+      h('div', { class: 'compare-bar' },
+        list.length < Store.MAX_COMPARE ? h('label', null, list.length ? 'Weitere Tour' : 'Tour hinzufügen', add) : h('p', null, 'Vier Touren sind das Maximum.'),
+        list.length > 0 && h('button', { class: 'link-button', type: 'button', onclick: () => { Store.clearCompare(); renderCompare(); } }, 'Vergleich leeren')),
+      list.length ? h('div', { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Vergleichstabelle' },
+        h('table', null,
+          h('thead', null, h('tr', null, h('td', null), list.map((r) => h('th', { scope: 'col' }, h('a', { href: `#/tour/${r.id}` }, r.name),
+            h('button', { class: 'link-button', type: 'button', 'aria-label': `${r.name} aus dem Vergleich entfernen`, onclick: () => { Store.toggleCompare(r.id); renderCompare(); } }, 'Entfernen'))))),
+          h('tbody', null, rows.map(([label, cell, value]) => h('tr', null, h('th', { scope: 'row' }, label),
+            list.map((r) => h('td', { class: extreme(value, r) }, cell(r))))))))
+        : h('p', null, 'Bis zu vier Touren lassen sich hier nebeneinanderstellen, mit Profil, Fahrzeit und Akkuverbrauch.'),
+      list.length > 1 && h('p', { class: 'small' }, `Fett: jeweils der niedrigste Wert. Akku gerechnet mit ${state.bike.battery} Wh, ${state.bike.weight} kg und Stufe ${C.MODES[state.bike.mode].label}.`)));
+  }
+
+  /* ---------- ride log ---------- */
+
+  function renderLog(params) {
+    document.title = `Fahrtenbuch – ${TITLE}`;
+    const page = $('#viewPage');
+    const preset = state.byId.get(params?.get('tour')) || null;
+    const sorted = [...state.routes].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    const summary = h('dl', { class: 'facts' });
+    const list = h('ol', { class: 'rides' });
+    const field = (label, control) => h('label', null, label, control);
+    const tour = h('select', { name: 'tour', required: true }, h('option', { value: '' }, 'Tour auswählen'),
+      sorted.map((r) => h('option', { value: r.id, selected: r === preset }, `${r.name} (${kmText(r)})`)));
+    const minutes = h('input', { type: 'number', name: 'minutes', min: '1', max: '1440', required: true, inputmode: 'numeric' });
+    const battery = h('input', { type: 'number', name: 'battery', min: '0', max: '100', required: true, inputmode: 'numeric' });
+    const suggest = () => {
+      const r = state.byId.get(tour.value);
+      if (!r) return;
+      minutes.value = String(Math.round(C.rideMinutes(r, state.bike.mode) / 5) * 5);
+      battery.value = String(Math.min(100, C.batteryUse(r, state.bike).percent));
+    };
+    tour.addEventListener('change', suggest);
+    const entry = h('form', { class: 'panel log-form' }, h('h2', null, 'Fahrt eintragen'),
+      field('Tour', tour),
+      h('div', { class: 'log-fields' },
+        field('Datum', h('input', { type: 'date', name: 'date', required: true, max: today(), value: today() })),
+        field('Fahrzeit, Minuten', minutes), field('Akku verbraucht, %', battery),
+        field('Bewertung', h('select', { name: 'rating' }, ['5 – hervorragend', '4 – gut', '3 – in Ordnung', '2 – mäßig', '1 – nicht noch einmal'].map((t) => h('option', { value: t[0] }, t))))),
+      field('Notiz', h('textarea', { name: 'notes', rows: '3', maxlength: '4000', placeholder: 'Wetter, Wegzustand, Einkehr …' })),
+      h('button', { class: 'button button-primary', type: 'submit' }, 'Fahrt speichern'));
+    entry.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const data = new FormData(entry);
+      const r = state.byId.get(data.get('tour'));
+      const stored = r && Store.addRideLogEntry({
+        date: data.get('date'), routeId: r.id, routeName: r.name, durationMinutes: data.get('minutes'),
+        batteryUsedPercent: data.get('battery'), rating: data.get('rating'), notes: data.get('notes').trim(), weather: '', surfaceCondition: ''
+      });
+      if (!stored) { toast('Die Fahrt konnte nicht gespeichert werden. Bitte die Eingaben prüfen.'); return; }
+      entry.reset();
+      tour.value = '';
+      update();
+      toast('Fahrt gespeichert.');
+    });
+    const file = h('input', { type: 'file', accept: 'application/json,.json', class: 'visually-hidden', id: 'logImport' });
+    file.addEventListener('change', async () => {
+      const chosen = file.files[0];
+      file.value = '';
+      if (!chosen) return;
+      if (Store.getRideLog().length && !confirm('Der Import ersetzt das vorhandene Fahrtenbuch. Fortfahren?')) return;
+      const ok = chosen.size <= 1048576 && Store.importLogJson(await chosen.text());
+      toast(ok ? 'Fahrtenbuch übernommen.' : 'Diese Datei ist kein gültiges Fahrtenbuch. Es wurde nichts geändert.');
+      update();
+    });
+    const exportButton = h('button', { class: 'button', type: 'button', onclick: () => Store.exportLogJson() }, 'Sicherung speichern');
+
+    function update() {
+      const rides = Store.getRideLog().sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+      const known = rides.map((e) => state.byId.get(e.routeId)).filter(Boolean);
+      const item = (term, value) => h('div', null, h('dt', null, term), h('dd', null, value));
+      const year = today().slice(0, 4);
+      const kmOf = (items) => items.reduce((s, e) => s + (state.byId.get(e.routeId)?.km || 0), 0);
+      summary.hidden = exportButton.hidden = !rides.length;
+      summary.replaceChildren(item('Fahrten', String(rides.length)), item('Gesamt', `${number(kmOf(rides))} km`),
+        item(`Im Jahr ${year}`, `${number(kmOf(rides.filter((e) => e.date.startsWith(year))))} km`), item('Anstieg', `${number(known.reduce((s, r) => s + r.up, 0))} hm`));
+      list.replaceChildren(...(rides.length ? rides.map((e) => {
+        const r = state.byId.get(e.routeId);
+        return h('li', null, h('time', { datetime: e.date }, dateText(e.date, { day: 'numeric', month: 'short', year: 'numeric' })),
+          h('div', null, h('h3', null, r ? h('a', { href: `#/tour/${r.id}` }, e.routeName) : e.routeName),
+            h('p', null, [r && kmText(r), C.formatMinutes(e.durationMinutes), `${e.batteryUsedPercent} % Akku`, `Bewertung ${e.rating} von 5`].filter(Boolean).join(', ')),
+            [e.weather, e.surfaceCondition].some(Boolean) && h('p', null, [e.weather, e.surfaceCondition].filter(Boolean).join(', ')),
+            e.notes && h('p', { class: 'ride-note' }, e.notes)),
+          h('button', { class: 'link-button', type: 'button', 'aria-label': `Fahrt ${e.routeName} vom ${dateText(e.date)} löschen`, onclick: () => {
+            if (confirm('Diese Fahrt löschen?')) { Store.deleteRideLogEntry(e.id); update(); }
+          } }, 'Löschen'));
+      }) : [h('li', { class: 'empty' }, 'Noch keine Fahrt eingetragen.')]));
+    }
+    page.replaceChildren(h('section', { class: 'page' }, h('h1', { tabindex: '-1' }, 'Fahrtenbuch'), summary,
+      h('div', { class: 'log-layout' }, entry, h('section', null, h('h2', null, 'Gefahrene Touren'), list,
+        h('div', { class: 'actions' }, exportButton, file, h('label', { class: 'button', for: 'logImport' }, 'Sicherung einlesen')),
+        h('p', { class: 'small' }, 'Das Fahrtenbuch liegt nur in diesem Browser. Wer Browserdaten löscht, verliert es ohne Sicherung.')))));
+    if (preset) suggest();
+    update();
+  }
+
+  /* ---------- navigation ---------- */
+
+  function updateCounts() {
+    for (const [name, count] of [['favorites', Store.getFavorites().filter((id) => state.byId.has(id)).length], ['compare', Store.getCompareList().filter((id) => state.byId.has(id)).length]]) {
+      const badge = $(`[data-count="${name}"]`);
+      badge.hidden = !count;
+      badge.textContent = String(count);
+    }
+  }
+
+  function navigate() {
+    const [path, query] = (location.hash.slice(1) || '/ebike').split('?');
+    const previous = state.view;
+    if (previous === 'list' || previous === 'saved') state.listScroll = state.scrollY || 0;
+    state.cleanup?.();
+    state.cleanup = null;
+    state.closeFull = () => state.map?.closeFull();
+    state.map?.closeFull();
+    if (dialog.open) dialog.close();
+    const tourId = path.startsWith('/tour/') ? path.slice(6) : null;
+    const view = tourId !== null ? 'tour' : { '/merkliste': 'saved', '/vergleich': 'compare', '/fahrtenbuch': 'log', '/sport': 'log' }[path] || 'list';
+    state.view = view;
+    const isList = view === 'list' || view === 'saved';
+    $('#viewList').hidden = !isList;
+    $('#viewPage').hidden = isList;
+    delete $('#viewPage').dataset.track;
+    $('#viewPage').replaceChildren();
+    document.querySelectorAll('[data-nav]').forEach((a) => {
+      if (a.dataset.nav === view || (view === 'tour' && a.dataset.nav === 'list')) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    });
+    if (isList) {
+      const saved = view === 'saved';
+      document.title = saved ? `Merkliste – ${TITLE}` : `${TITLE} – domse.dev`;
+      $('#listTitle').textContent = saved ? 'Merkliste' : TITLE;
+      $('#listLead').textContent = saved ? 'Gemerkte Touren in diesem Browser.' : state.lead;
+      state.lastList = saved ? '#/merkliste' : '#/ebike';
+      if (previous !== view && previous !== 'tour') state.shown = PAGE;
+      renderList();
+      ensureMap();
+    } else if (view === 'tour') renderTour(tourId);
+    else if (view === 'compare') renderCompare();
+    else renderLog(new URLSearchParams(query || ''));
+    window.scrollTo(0, isList && previous === 'tour' ? state.listScroll : 0);
+    if (previous && !isList) $('#viewPage h1')?.focus({ preventScroll: true });
+    document.body.dataset.view = view;
+  }
+
+  async function start() {
+    const notice = $('#notice');
+    notice.replaceChildren('Touren werden geladen …');
+    try {
+      const data = await getJson(`catalog/routes.json?v=${VERSION}`);
+      if (!C.validateCatalog(data)) throw new Error('Ungültiger Katalog');
+      data.pois.forEach((p) => state.pois.set(p.id, p));
+      state.routes = data.routes;
+      data.routes.forEach((r) => { state.byId.set(r.id, r); state.text.set(r.id, C.searchText(r, state.pois)); });
+    } catch (error) {
+      document.body.dataset.status = 'error';
+      notice.replaceChildren('Die Touren konnten nicht geladen werden. ', h('button', { class: 'button', type: 'button', onclick: start }, 'Erneut laden'));
+      return;
+    }
+    state.lead = `${state.routes.length} Rundtouren mit zusammen ${number(state.routes.reduce((s, r) => s + r.km, 0))} km, vom flachen Weserradweg bis auf Deister, Ith und Süntel.`;
+    notice.hidden = true;
+    setupList();
+    readFilters();
+    updateCounts();
+    Store.subscribe('favorites', updateCounts);
+    Store.subscribe('compare', updateCounts);
+    addEventListener('scroll', () => { if (state.view === 'list' || state.view === 'saved') state.scrollY = scrollY; }, { passive: true });
+    addEventListener('hashchange', navigate);
+    addEventListener('keydown', (e) => { if (e.key === 'Escape') state.closeFull?.(); });
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    navigate();
+    document.body.dataset.status = 'ready';
+  }
+  start();
+})();
